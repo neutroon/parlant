@@ -13,6 +13,15 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- On Gemini models served through the Interactions API, a response no longer
+  fails with HTTP 400 ("function response turn comes immediately after a
+  function call turn") when a tool result that answers no call (a retriever's
+  result, or a result emitted into the session) comes first in the
+  conversation or right after the agent's own message, as in a queued
+  response or an utterance. Such a result now follows an internal user turn.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added
