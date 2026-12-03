@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 import asyncio
 import hashlib
 import time
+from functools import partial
 from itertools import chain
 import traceback
 from typing import cast
@@ -562,14 +563,24 @@ class CompassEngine(Engine):
                 return await self._finish_normal_exit(engine_context, False)
 
             # Load the stable response context, but deliberately skip fill():
-            # utter() is a direct response and must not freshly match rules or
-            # offer tools.
+            # utter() is a direct response and must not match rules with a
+            # model or offer tools. The rules decided by code alone (such as
+            # MATCH_ALWAYS) still apply, as they would on any turn.
             await self._matcher.preload(engine_context)
+            await self._matcher.match_by_code(engine_context)
+            await self._call_rule_handlers(engine_context)
+            await self._stamp_session_labels(engine_context)
             engine_context.state.turn_directives.extend(
                 self._utterance_requests_to_turn_directives(requests)
             )
 
-            result = await self._responder.respond(engine_context)
+            # Retrievers stage their results when the response starts generating;
+            # refreshing without a re-match folds the rules they return into the
+            # response, as on a low-effort turn, at no model cost.
+            result = await self._responder.respond(
+                engine_context,
+                partial(self._refresh_state, rematch=False),
+            )
 
             if not any(step.message.text.strip() for step in result.steps):
                 raise RuntimeError("Compass utter produced no message")

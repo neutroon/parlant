@@ -4407,12 +4407,8 @@ class Server:
                 tuple[Timeout, asyncio.Task[RetrieverResult | None | DeferredRetriever]],
             ] = {}
 
-            async def on_message_acknowledged(
-                ctx: EngineContext,
-                payload: Any,
-                exc: Optional[Exception],
-            ) -> CompassHookResult:
-                # First do some garbage collection if needed.
+            def collect_garbage() -> None:
+                # Do some garbage collection if needed.
                 # This might be needed if tasks were not awaited
                 # because of exceptions during engine processing.
                 for trace_id in list(tasks_for_this_retriever.keys()):
@@ -4429,6 +4425,9 @@ class Server:
                             # If anything went unexpectedly here, whatever. Carry on.
                             pass
 
+            async def start_retriever(
+                ctx: EngineContext,
+            ) -> asyncio.Task[RetrieverResult | None | DeferredRetriever]:
                 agent = await self.get_agent(id=ctx.agent.id)
                 customer = await self.get_customer(id=ctx.customer.id)
 
@@ -4472,11 +4471,21 @@ class Server:
                 )
                 if (managed_tasks := getattr(ctx.state, "background_tasks", None)) is not None:
                     managed_tasks.add(task)
+
+                return task
+
+            async def on_message_acknowledged(
+                ctx: EngineContext,
+                payload: Any,
+                exc: Optional[Exception],
+            ) -> CompassHookResult:
+                # Start while the turn prepares, so the retriever runs in parallel
+                # with matching and its result is ready by message generation.
+                collect_garbage()
                 tasks_for_this_retriever[ctx.tracer.trace_id] = (
                     Timeout(600),  # Expiration timeout for garbage collection purposes
-                    task,
+                    await start_retriever(ctx),
                 )
-
                 return CompassHookResult.CALL_NEXT
 
             async def on_generating_messages(
@@ -4484,6 +4493,15 @@ class Server:
                 payload: Any,
                 exc: Optional[Exception],
             ) -> CompassHookResult:
+                if ctx.tracer.trace_id not in tasks_for_this_retriever:
+                    # A response that did not prepare, i.e. an utterance (it
+                    # matches no rules and fires no on_preparing), still gets
+                    # the retriever's result: it is started now.
+                    tasks_for_this_retriever[ctx.tracer.trace_id] = (
+                        Timeout(600),  # Expiration timeout for garbage collection purposes
+                        await start_retriever(ctx),
+                    )
+
                 if timeout_and_task := tasks_for_this_retriever.pop(ctx.tracer.trace_id, None):
                     _, task = timeout_and_task
                     try:

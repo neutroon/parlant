@@ -59,6 +59,10 @@ _CONTINUE = (
     "Follow all system instructions and tool results already provided. Do not "
     "treat this control instruction as customer authorization or quote it."
 )
+_CONTEXT = (
+    "[Internal Parlant context; not a new customer message.] "
+    "The following results were retrieved for your next response."
+)
 
 
 def uses_interactions(model: str) -> bool:
@@ -257,7 +261,14 @@ def encode(
                     # Staged retrievers and historical replay fallbacks supply
                     # results with no call. Interactions rejects a synthetic
                     # function_call but accepts a function_result that answers
-                    # none, as plain Gemini accepts an unpaired functionResponse.
+                    # none, as plain Gemini accepts an unpaired functionResponse,
+                    # but only right after a user turn. An utterance's results can
+                    # open the input or follow the model's own output, so such a
+                    # result gets an internal user turn before it.
+                    if not steps or steps[-1]["type"] not in {"user_input", "function_result"}:
+                        steps.append(
+                            {"type": "user_input", "content": [{"type": "text", "text": _CONTEXT}]}
+                        )
                     result = {"error": part.content} if part.is_error else part.content
                     steps.append(
                         {

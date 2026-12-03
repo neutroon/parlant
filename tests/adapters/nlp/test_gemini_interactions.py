@@ -1000,6 +1000,40 @@ async def test_that_retriever_results_without_native_calls_are_sent_as_function_
     assert messages == original
 
 
+@pytest.mark.parametrize("before", ["nothing", "an assistant message"])
+async def test_that_a_result_answering_no_call_follows_a_user_turn(
+    logger: Logger, provider: tuple[Provider, str], before: str
+) -> None:
+    # Interactions rejects a function_result that answers no call unless a user
+    # turn comes right before it ("function response turn comes immediately
+    # after a function call turn"). An utterance's retriever results can open
+    # the conversation, or follow the agent's own last message.
+    state, _ = provider
+    state.replies.append(Reply(events=[*text_events("Still interested?"), terminal()]))
+    messages = [
+        *(
+            []
+            if before == "nothing"
+            else [
+                *history("Do you have it in red?"),
+                Message(role=Role.ASSISTANT, parts=[TextPart(text="Yes, in all sizes.")]),
+            ]
+        ),
+        Message(
+            role=Role.TOOL,
+            parts=[ToolResultPart(call_id="1", name="orders", content={"order": "A-17"})],
+        ),
+    ]
+    original = deepcopy(messages)
+    await generator_for(logger, provider).step(messages, tool_choice="none")
+    steps = state.requests[0]["body"]["input"]
+    index = next(i for i, s in enumerate(steps) if s["type"] == "function_result")
+    assert index > 0
+    assert steps[index - 1]["type"] == "user_input"
+    assert "A-17" not in json.dumps(steps[index - 1])
+    assert messages == original
+
+
 @pytest.mark.parametrize("with_system_update", [False, True])
 async def test_that_split_assistant_turns_start_with_their_native_thoughts(
     logger: Logger, provider: tuple[Provider, str], with_system_update: bool
