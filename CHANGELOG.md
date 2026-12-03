@@ -15,6 +15,18 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ### Fixed
 
+- An utterance (`Agent.utter`, `Agent.queue_response`, or an `ai_agent`
+  message event posted with `rules`) now follows the agent's rules that are
+  decided by code alone, and gets its retrievers' data. Before, it saw only
+  the rules a session had discovered on earlier turns, so a fresh session's
+  utterance (a follow-up, a scheduled message) was written without the
+  agent's `MATCH_ALWAYS` policies, and no retriever ran for it. Now a rule
+  with an `evaluation_func` (and a verdict decided early) is evaluated and
+  applied as on a normal turn: its dependencies, priorities and exclusions
+  count, and its `on_matched` handler and labels fire. Every agent retriever
+  runs once for the utterance, and the rules it returns are followed. An
+  utterance still matches no rule with a model and offers no tools, so a rule
+  that has tools is not applied to it.
 - On Gemini models served through the Interactions API, a response no longer
   fails with HTTP 400 ("function response turn comes immediately after a
   function call turn") when a tool result that answers no call (a retriever's
