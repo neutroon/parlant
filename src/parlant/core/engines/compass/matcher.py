@@ -279,6 +279,52 @@ class Matcher:
         )
         await self._select_tools(context, log_delta_from_fill=False)
 
+    async def match_by_code(self, context: EngineContext) -> None:
+        """Match only the rules whose verdict comes from code, with no model call.
+
+        For a response that must not match rules with a model or offer tools
+        (an utterance), but must still follow the agent's rules that apply
+        regardless of the conversation: the rules with a registered code
+        evaluator (e.g. ``MATCH_ALWAYS``) and the verdicts decided early. They
+        are recorded as a normal turn records them, so their dependencies,
+        priorities and exclusions apply. A rule that has tools is left out,
+        since no tool is offered. Every other rule keeps the verdict it would
+        have without matching: unmatched."""
+        with self._logger.scope("Matcher"), context.tracer.span("compass.matcher.match_by_code"):
+            await self._match_by_code(context)
+
+    async def _match_by_code(self, context: EngineContext) -> None:
+        rules = context.state.usable_rules
+        early_evaluations = [
+            evaluation
+            for evaluation in context.state.early_rule_evaluations
+            if evaluation.rule.id in {rule.id for rule in rules}
+        ]
+        code_rules = [
+            rule
+            for rule in await self._rules_to_match(context, rules)
+            if self._evaluator_registry.get(rule.id) is not None
+            and not self._check_if_has_tools(context, rule)
+        ]
+
+        code_evaluations = await self._rule_function_evaluator.evaluate(context, code_rules)
+
+        context.state.matcher.pending_rule_decisions.extend(
+            RuleDecision(rule=evaluation.rule, selected=False, rationale=evaluation.reasoning)
+            for evaluation in code_evaluations
+            if not evaluation.is_relevant
+        )
+
+        await self._record(
+            context,
+            [
+                (evaluation, _ContextUsage.MATCH_CURRENT_TURN)
+                for evaluation in [*early_evaluations, *code_evaluations]
+                if evaluation.is_relevant
+            ],
+            append=False,
+        )
+
     async def update(self, context: EngineContext) -> None:
         """Refresh after a step: reevaluate rules gated on the tools that
         just ran, inject any rules the tools returned, then re-select tools.
@@ -1164,6 +1210,43 @@ class Matcher:
     def _check_if_excludes_others(self, context: EngineContext, rule: Rule) -> bool:
         return rule.id in context.state.rule_ids_with_exclusion_sources
 
+    async def _rules_to_match(
+        self,
+        context: EngineContext,
+        rules: Sequence[Rule],
+    ) -> list[Rule]:
+        """The rules of a batch that get a verdict this turn, by any evaluator.
+
+        Leaves out the rules decided early (their verdicts are already in
+        ``early_rule_evaluations``), the LOW-weight rules nothing depends on,
+        and the statically-included ones. Loads the strategy signals for the
+        batch on the way."""
+        # Load against the original batch before filtering LOW and early rules:
+        # a LOW dependency target earns the RANK floor, and an early target's
+        # content must remain available to a dependent model prompt.
+        await self._load_strategy_choice_signals(context, rules)
+
+        rules = [rule for rule in rules if rule.id not in context.state.early_evaluated_rule_ids]
+
+        # Low-weight rules are always included in the system instructions,
+        # unless they carry an effort override that can affect the current turn
+        # or their verdict gates a dependent rule.
+        return [
+            g
+            for g in rules
+            if (
+                g.weight != Weight.LOW
+                or self._check_if_raises_effort(context, g)
+                or self._check_if_has_dependents(context, g)
+                or self._check_if_has_priority_relationships(context, g)
+                or self._check_if_excludes_others(context, g)
+            )
+            # Bare cross-referential rules are statically included in the
+            # always-rendered instructions instead of being matched at all
+            # (see matching/common.py: "Attachment").
+            and not self._check_if_statically_included(context, g)
+        ]
+
     async def _run_batches(
         self,
         context: EngineContext,
@@ -1209,31 +1292,7 @@ class Matcher:
         if not rules:
             return early_evaluations
 
-        # Load against the original batch before filtering LOW and early rules:
-        # a LOW dependency target earns the RANK floor, and an early target's
-        # content must remain available to a dependent model prompt.
-        await self._load_strategy_choice_signals(context, rules)
-
-        rules = [rule for rule in rules if rule.id not in context.state.early_evaluated_rule_ids]
-
-        # Low-weight rules are always included in the system instructions,
-        # unless they carry an effort override that can affect the current turn
-        # or their verdict gates a dependent rule.
-        rules = [
-            g
-            for g in rules
-            if (
-                g.weight != Weight.LOW
-                or self._check_if_raises_effort(context, g)
-                or self._check_if_has_dependents(context, g)
-                or self._check_if_has_priority_relationships(context, g)
-                or self._check_if_excludes_others(context, g)
-            )
-            # Bare cross-referential rules are statically included in the
-            # always-rendered instructions instead of being matched at all
-            # (see matching/common.py: "Attachment").
-            and not self._check_if_statically_included(context, g)
-        ]
+        rules = await self._rules_to_match(context, rules)
 
         if not rules:
             return early_evaluations
