@@ -971,3 +971,137 @@ async def test_that_the_loop_replaces_the_system_message_when_its_provider_chang
 
     assert state.history[state.system_instructions_index].text == "SYSTEM_AFTER"
     assert sum("SYSTEM_" in message.text for message in state.history) == 1
+
+
+# --- RESOLVE after tools ends the streamed response --------------------------------
+
+
+class _PreambleThenNoReplyReact(_ModelResolvingStubReact):
+    """Streams a preamble, then calls ``no_reply`` in the same step; any later
+    step answers with a message (which a RESOLVE must keep from running)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def serialize_tool_messages(self, messages: list[Message], serializer: Any) -> None:
+        return None
+
+    async def stream_step(
+        self,
+        *,
+        history: list[Message],
+        tools: list[Any],
+        tool_choice: str,
+        reasoning: Any,
+        hints: dict[str, Any],
+    ) -> Any:
+        self.calls += 1
+
+        if self.calls == 1:
+            tool_call = ToolCallPart(id="call-1", name="no_reply", args={"reason": "said thanks"})
+            yield TextDelta(text="Glad to hear it.")
+            yield ToolCallStarted(id=tool_call.id, name=tool_call.name)
+            yield StepCompleted(
+                result=StepResult(
+                    message=Message(
+                        role=Role.ASSISTANT,
+                        parts=[TextPart(text="Glad to hear it."), tool_call],
+                    ),
+                    finish_reason=FinishReason.TOOL_CALLS,
+                    usage=Usage(),
+                )
+            )
+            return
+
+        yield TextDelta(text="Anything else?")
+        yield StepCompleted(
+            result=StepResult(
+                message=Message(role=Role.ASSISTANT, parts=[TextPart(text="Anything else?")]),
+                finish_reason=FinishReason.STOP,
+                usage=Usage(),
+            )
+        )
+
+
+class _OkToolRunner:
+    async def run_tool(self, context: Any, tool_id: ToolId, args: dict[str, Any]) -> Any:
+        from parlant.core.tools import ToolResult
+
+        return ToolResult(data={"ok": True})
+
+
+def _ready_statuses(context: EngineContext) -> list[dict[str, Any]]:
+    emitter = cast(EventBuffer, context.session_event_emitter)
+    return [
+        cast(dict[str, Any], cast(dict[str, Any], e.data)["data"])
+        for e in emitter.events
+        if e.kind == EventKind.STATUS and cast(dict[str, Any], e.data)["status"] == "ready"
+    ]
+
+
+def _message_texts(context: EngineContext) -> list[str]:
+    emitter = cast(EventBuffer, context.session_event_emitter)
+    return [
+        cast(dict[str, Any], e.data)["message"]
+        for e in emitter.events
+        if e.kind == EventKind.MESSAGE
+    ]
+
+
+async def test_that_resolve_after_tools_ends_a_streamed_response_and_keeps_the_preamble() -> None:
+    # Parity with the blocking loop: the hook's RESOLVE ends the response after
+    # the step's tools. Text the model wrote before the call is sent as any
+    # preamble is; no further step runs.
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "thanks!")])
+    context.state = ResponseState()
+    _offer_tool(context, "no_reply")
+
+    async def resolve_after_no_reply(ctx: Any, outcomes: Any, exc: Any) -> CompassHookResult:
+        return CompassHookResult.RESOLVE if "no_reply" in outcomes else CompassHookResult.CALL_NEXT
+
+    context.dependencies.hooks.on_tool_calls_completed.append(resolve_after_no_reply)
+
+    react = _PreambleThenNoReplyReact()
+    loop = _make_streaming_loop()
+    cast(_ModelRouterStub, loop._model_router).react = react
+    loop._tool_runner = cast(Any, _OkToolRunner())
+
+    await loop.run(LoopJob(context=context, system_instructions="SYSTEM"))
+
+    assert react.calls == 1
+    assert _message_texts(context) == ["Glad to hear it."]
+    assert context.state.resolved_by_hook == "on_tool_calls_completed"
+    assert _ready_statuses(context) == [
+        {"stage": "completed", "resolved_by_hook": "on_tool_calls_completed"}
+    ]
+
+
+async def test_that_a_superseded_streamed_turn_is_cancelled_even_when_a_hook_resolves() -> None:
+    # A newer customer message cancels the turn while the step's tools finish;
+    # the hook's RESOLVE must not turn the superseded turn into a completed one.
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "thanks!")])
+    context.state = ResponseState()
+    _offer_tool(context, "no_reply")
+
+    run_task: asyncio.Task[Any] | None = None
+
+    async def resolve_while_superseded(ctx: Any, outcomes: Any, exc: Any) -> CompassHookResult:
+        assert run_task is not None
+        run_task.cancel()
+        await asyncio.sleep(0)
+        return CompassHookResult.RESOLVE
+
+    context.dependencies.hooks.on_tool_calls_completed.append(resolve_while_superseded)
+
+    react = _PreambleThenNoReplyReact()
+    loop = _make_streaming_loop()
+    cast(_ModelRouterStub, loop._model_router).react = react
+    loop._tool_runner = cast(Any, _OkToolRunner())
+
+    run_task = asyncio.create_task(loop.run(LoopJob(context=context, system_instructions="SYSTEM")))
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_task
+
+    assert react.calls == 1
+    assert _ready_statuses(context) == []

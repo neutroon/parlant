@@ -128,6 +128,21 @@ class _ActiveProcessingTask:
     tag: str
 
 
+def resolved_by_hook(event: Event) -> str | None:
+    """The hook point named by a final ``ready`` status whose response a hook
+    ended (``data.resolved_by_hook``), or None for any other event."""
+    if event.kind != EventKind.STATUS or not isinstance(event.data, dict):
+        return None
+    data = cast(Mapping[str, Any], event.data)
+    if data.get("status") != "ready":
+        return None
+    inner = data.get("data")
+    if not isinstance(inner, dict):
+        return None
+    value = inner.get("resolved_by_hook")
+    return value if isinstance(value, str) and value else None
+
+
 class SessionModule:
     def __init__(
         self,
@@ -1038,7 +1053,9 @@ class SessionModule:
                 ],
                 response_run=run,
             )
-        return event.kind == EventKind.MESSAGE
+        # A hook that ended the response without a message decided so: the
+        # inputs are handled, as they are when a message is sent.
+        return event.kind == EventKind.MESSAGE or resolved_by_hook(event) is not None
 
     async def _utter(
         self,
@@ -1124,12 +1141,17 @@ class SessionModule:
             if succeeded and not events:
                 # The engine succeeds with no message only when a hook resolved
                 # the response; its final ``ready`` status (naming the hook as
-                # ``resolved_by_hook``) is the outcome to return.
-                events = await self._session_store.list_events(
-                    session_id=session_id,
-                    trace_id=self._tracer.trace_id,
-                    kinds=[EventKind.STATUS],
-                )
+                # ``resolved_by_hook``) is the outcome to return. Any other
+                # message-less success is still a failure, raised below.
+                events = [
+                    event
+                    for event in await self._session_store.list_events(
+                        session_id=session_id,
+                        trace_id=self._tracer.trace_id,
+                        kinds=[EventKind.STATUS],
+                    )
+                    if resolved_by_hook(event) is not None
+                ]
 
             if not events:
                 raise RuntimeError(

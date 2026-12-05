@@ -323,7 +323,7 @@ class Test_that_failed_utterances_keep_costs_and_restore_the_callers_session(
                     # The supported generation hook deliberately bails out, so
                     # no model is called. The real engine must still persist
                     # incurred usage during its exception finalization.
-                    with pytest.raises(KeyError):
+                    with pytest.raises(RuntimeError, match="failed with status 'error'"):
                         await p.Agent.current.utter(rules=[{"content": "Report the result."}])
                     assert p.Session.current.id == session_id
 

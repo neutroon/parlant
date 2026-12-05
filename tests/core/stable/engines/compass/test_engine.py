@@ -458,14 +458,19 @@ async def test_that_compass_utter_matches_by_code_and_never_fills() -> None:
         conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
     )
     matcher = _RecordingUtterMatcher()
+    responder = _RecordingUtterResponder()
 
-    succeeded = await _utter_with(engine_context, matcher, _RecordingUtterResponder())
+    succeeded = await _utter_with(engine_context, matcher, responder)
 
     assert succeeded is True
     assert matcher.preload_calls == [engine_context]
     assert matcher.match_by_code_calls == [engine_context]
     assert matcher.fill_calls == []
     assert matcher.update_calls == []
+    assert responder.respond_calls == [engine_context]
+    assert [directive.instruction for directive in engine_context.state.turn_directives] == [
+        "Check in with the customer."
+    ]
 
 
 async def test_that_compass_utter_without_a_message_fails_when_no_hook_resolved_it() -> None:

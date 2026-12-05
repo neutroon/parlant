@@ -387,20 +387,27 @@ async def initialize_container(container: p.Container) -> None:
         outcomes: Mapping[str, list[p.CompassHookPayload.ToolCallOutcome]],
         exc: Exception | None,
     ) -> p.CompassHookResult:
-        if "no_reply" in outcomes:
+        # Only when no_reply was the step's only tool: if it also ran a lookup
+        # or an action, let the agent tell the customer about that.
+        if set(outcomes) == {"no_reply"}:
             return p.CompassHookResult.RESOLVE
         return p.CompassHookResult.CALL_NEXT
 
     hooks.on_tool_calls_completed.append(end_after_no_reply)
 ```
 
-The turn then sends nothing, and says why: the `no_reply` call and its `reason`
+The turn then sends no further message (text the model wrote before the
+`no_reply` call, in the same step, is sent as any preamble is), and says why: the `no_reply` call and its `reason`
 are in the turn's tool event, and the final `ready` status carries
 `data.resolved_by_hook = "on_tool_calls_completed"`. This holds for utterances
 too (`Agent.utter`, or an `ai_agent` event posted with `rules`): an utterance a
 hook ended without a message succeeds — `Agent.utter` returns `""` and the
 event endpoint returns that `ready` status — while one that produced no message
 on its own still fails.
+
+`RESOLVE` stops the hook chain, so a hook appended after `end_after_no_reply`
+doesn't see that step's outcomes: register hooks that only observe tool
+outcomes first, and have them return `CALL_NEXT`.
 
 ### Reject a bad message without the reviewer
 

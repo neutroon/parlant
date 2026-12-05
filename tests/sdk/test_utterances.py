@@ -23,6 +23,7 @@ from itertools import chain
 from typing import Any, Sequence, cast
 
 import httpx
+import pytest
 
 import parlant.sdk as p
 from parlant.core.container import Singleton
@@ -237,3 +238,44 @@ class Test_that_an_utterance_a_hook_ended_without_a_message_reports_the_ready_st
         assert event["kind"] == "status"
         assert event["data"]["status"] == "ready"
         assert event["data"]["data"]["resolved_by_hook"] == "on_tool_calls_completed"
+
+
+class _SilentUtterEngine(CompassEngine):
+    """Reports success with no message and no hook decision: the sessions
+    layer must still treat it as a failure."""
+
+    async def initialize(self, context: EngineInfo, event_emitter: EventEmitter) -> None:
+        pass
+
+    async def utter(
+        self,
+        context: EngineInfo,
+        event_emitter: EventEmitter,
+        requests: Sequence[UtteranceRequest],
+    ) -> bool:
+        await event_emitter.emit_status_event(
+            trace_id=self._tracer.trace_id,
+            data={"status": "ready", "data": {"stage": "completed"}},
+        )
+        return True
+
+
+class Test_that_an_utterance_with_no_message_and_no_hook_decision_fails(SDKTest):
+    async def configure_container(self, container: p.Container) -> p.Container:
+        container[_SilentUtterEngine] = Singleton(_SilentUtterEngine)
+        container[CompassEngine] = lambda c: c[_SilentUtterEngine]
+        return container
+
+    async def setup(self, server: p.Server) -> None:
+        self.agent = await server.create_agent(
+            id="utterance-agent-silent-undecided",
+            name="Shop assistant",
+            instructions="You help the customers of an online shop.",
+        )
+
+    async def run(self, ctx: Context) -> None:
+        created = await ctx.client.sessions.create(agent_id=self.agent.id, allow_greeting=False)
+        session = await ctx.server.get_session(id=created.id)
+
+        with pytest.raises(RuntimeError, match="produced no message event"):
+            await self.agent.utter(session=session, rules=[{"content": "Follow up."}])

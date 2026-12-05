@@ -40,7 +40,12 @@ Each entry says what changed and what it means for you, under `Added`,
   turn sends no message beyond any already emitted. Use it to let the agent
   decide to send nothing: give it a tool for that decision (with a `reason`
   argument, recorded in the tool event), and resolve when that tool ran.
-  Before, the hook could only observe.
+  Before, the hook could only observe, and a `RESOLVE` it returned was
+  treated like `CALL_NEXT`: a hook that already returns `RESOLVE` there now
+  ends the response, so return `CALL_NEXT` from one that only observes.
+  `RESOLVE` also stops the chain, so register observing hooks before the one
+  that resolves. Text the model wrote before the tool call in the same step
+  is still sent, as on any step.
 - A turn's final `ready` status says when a hook ended the response:
   `data.resolved_by_hook` is `"on_tool_calls_completed"` or `"on_giving_up"`,
   and `EngineContext.state.resolved_by_hook` holds the same value. A client
@@ -145,7 +150,15 @@ Each entry says what changed and what it means for you, under `Added`,
   that has tools was not applied to it even when its `evaluation_func`
   matched. Now a code-matched rule with tools applies with its tools, and the
   tool selector picks the offered catalog as on any turn, led by the tools of
-  the matched rules.
+  the matched rules. Picking it scores the tools with one embedding request
+  per utterance, as on a normal turn; no further model call is made. An
+  utterance started from inside a tool or a background task is offered that
+  tool too, as a normal turn is.
+- A queued response that a hook ended without a message (see above) now
+  counts as handled: its background results are consumed as when a message
+  is sent, instead of being dropped as a failed attempt.
+- `Agent.utter` raises `RuntimeError` naming the status when the utterance
+  fails. Before, it raised `KeyError` (`'message'`).
 - An utterance that sends no message no longer always fails. When a hook
   ended the response (`RESOLVE` from `on_tool_calls_completed` or
   `on_giving_up`), the utterance succeeds: `Agent.utter` returns `""`, and the

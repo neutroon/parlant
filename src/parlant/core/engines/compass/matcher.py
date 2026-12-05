@@ -292,7 +292,8 @@ class Matcher:
         matched ones lead the offered catalog. Every other rule keeps the
         verdict it would have without matching: unmatched."""
         with self._logger.scope("Matcher"), context.tracer.span("compass.matcher.match_by_code"):
-            # Tool preparation is independent of the verdicts, as in fill().
+            # Tool preparation is independent of the verdicts, as in fill(); it
+            # scores the tools with one embedding request, and no other model call.
             await safe_gather(
                 self._match_by_code(context),
                 self._tool_selector.prepare(context),

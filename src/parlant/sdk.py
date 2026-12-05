@@ -165,6 +165,7 @@ from parlant.core.customers import (
 from parlant.core.emissions import EmittedEvent, EventEmitter, EventEmitterFactory
 from parlant.core.application_context import ApplicationContext
 from parlant.core.environment import Environment, resolve_environment
+from parlant.core.app_modules.sessions import resolved_by_hook
 from parlant.core.engines.types import (
     UtteranceRationale as _UtteranceRationale,
     UtteranceRequest as _UtteranceRequest,
@@ -2436,7 +2437,7 @@ class Agent:
         data = cast(dict[str, Any], event.data)
         if event.kind == EventKind.MESSAGE:
             return cast(str, data["message"])
-        if isinstance(data.get("data"), dict) and data["data"].get("resolved_by_hook"):
+        if resolved_by_hook(event) is not None:
             return ""
         raise RuntimeError(
             f"Utterance on session {session.id} failed with status "
