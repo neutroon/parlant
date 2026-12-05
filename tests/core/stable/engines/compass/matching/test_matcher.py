@@ -3022,3 +3022,67 @@ async def test_that_a_mid_turn_match_of_an_excluded_rule_stays_excluded(
     assert [m.rule.id for m in harness.context.state.ordinary_rule_matches] == [vip.id]
     assert harness.context.state.turn_excluded_rule_ids == {standard.id}
     assert standard not in harness.context.state.discovered_rules
+
+
+# --- Code-only matching (utterances) ----------------------------------------------
+
+
+class _TurnToolSelector(ToolSelector):
+    """Offers the tools of this turn's tool-enabled matches: the selector port's
+    contract at its simplest, so the test observes what matching hands it."""
+
+    def __init__(self, tools: dict[ToolId, Tool]) -> None:
+        self._tools = tools
+        self.prepare_calls: list[EngineContext] = []
+
+    async def prepare(self, context: EngineContext) -> None:
+        self.prepare_calls.append(context)
+
+    async def select(self, context: EngineContext) -> None:
+        tool_ids = [
+            tool_id
+            for tool_ids in context.state.tool_enabled_rule_matches.values()
+            for tool_id in tool_ids
+        ]
+        context.state.matched_tools = [self._tools[tool_id] for tool_id in tool_ids]
+        context.state.available_tools = list(context.state.matched_tools)
+        context.state.tool_ids_by_name = {
+            self._tools[tool_id].name: tool_id for tool_id in tool_ids
+        }
+
+
+async def test_that_match_by_code_matches_a_code_evaluated_rule_with_tools_and_offers_them(
+    container: Container,
+) -> None:
+    always = make_rule("ALWAYS_WITH_TOOLS")
+    model_only = make_rule("MODEL_ONLY")
+    harness = await matching_harness(
+        container,
+        [always, model_only],
+        rank_relevant={"ALWAYS_WITH_TOOLS", "MODEL_ONLY"},
+        effort=Effort.MEDIUM,
+    )
+
+    async def match_always(context: EngineContext, rule: Rule) -> RuleEvaluation:
+        return _relevant(rule)
+
+    harness.evaluator_registry.register(always.id, match_always)
+
+    tool_id = ToolId(service_name="test_service", tool_name="stop_follow_ups")
+    await harness.matcher._entity_queries._rule_tool_association_store.create_association(
+        rule_id=always.id,
+        tool_id=tool_id,
+    )
+    selector = _TurnToolSelector({tool_id: _tool("stop_follow_ups")})
+    harness.matcher._tool_selector = selector
+
+    await harness.matcher.match_by_code(harness.context)
+
+    state = harness.context.state
+    assert [match.rule.id for match in state.tool_enabled_rule_matches] == [always.id]
+    assert list(state.tool_enabled_rule_matches.values()) == [[tool_id]]
+    assert state.ordinary_rule_matches == []
+    assert [tool.name for tool in state.available_tools] == ["stop_follow_ups"]
+    assert selector.prepare_calls == [harness.context]
+    # No model judged anything: the rule that needs one stays unmatched.
+    assert harness.rank_generator.calls == []

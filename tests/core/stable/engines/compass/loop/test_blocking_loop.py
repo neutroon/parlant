@@ -1499,6 +1499,101 @@ async def test_that_resolve_on_reviewing_tool_calls_skips_the_reviewer() -> None
     assert len(react.calls) == 2
 
 
+# --- RESOLVE after tools ends the response ----------------------------------------
+
+
+def _ready_statuses(context: Any) -> list[dict[str, Any]]:
+    emitter = cast(EventBuffer, context.session_event_emitter)
+    return [
+        cast(dict[str, Any], cast(dict[str, Any], e.data)["data"])
+        for e in emitter.events
+        if e.kind == EventKind.STATUS and cast(dict[str, Any], e.data)["status"] == "ready"
+    ]
+
+
+async def test_that_resolve_on_tool_calls_completed_ends_the_response_without_a_message() -> None:
+    # The agent called a tool whose outcome settles the response (e.g. "send
+    # nothing now"); a hook RESOLVEs after it, so no message step runs.
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "please check")])
+    context.state = ResponseState()
+    _offer_tool(context, _tool("lookup_account", consequential=False))
+
+    async def resolve_after_lookup(ctx: Any, outcomes: Any, exc: Any) -> CompassHookResult:
+        if "lookup_account" in outcomes:
+            return CompassHookResult.RESOLVE
+        return CompassHookResult.CALL_NEXT
+
+    context.dependencies.hooks.on_tool_calls_completed.append(resolve_after_lookup)
+
+    react = _ToolThenMessageReact()
+    loop = _make_blocking_loop()
+    cast(_ModelRouterStub, loop._model_router).react = react
+    loop._tool_runner = cast(Any, _StubToolRunner())
+    loop._reviewer = cast(Any, _SpyReviewer())
+
+    result = await loop.run(LoopJob(context=context, system_instructions="SYSTEM"))
+
+    assert len(react.calls) == 1
+    assert _emitted_message_texts(context) == []
+    assert not any(step.message.text.strip() for step in result.steps)
+    assert context.state.resolved_by_hook == "on_tool_calls_completed"
+
+    # The tool call is still recorded: it is the record of why nothing was sent.
+    emitter = cast(EventBuffer, context.session_event_emitter)
+    tool_events = [e for e in emitter.events if e.kind == EventKind.TOOL]
+    assert [
+        call["tool_id"] for e in tool_events for call in cast(ToolEventData, e.data)["tool_calls"]
+    ] == ["test_service:lookup_account"]
+
+    assert _ready_statuses(context) == [
+        {"stage": "completed", "resolved_by_hook": "on_tool_calls_completed"}
+    ]
+
+
+async def test_that_call_next_on_tool_calls_completed_keeps_the_response_going() -> None:
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "please check")])
+    context.state = ResponseState()
+    _offer_tool(context, _tool("lookup_account", consequential=False))
+
+    async def observe(ctx: Any, outcomes: Any, exc: Any) -> CompassHookResult:
+        return CompassHookResult.CALL_NEXT
+
+    context.dependencies.hooks.on_tool_calls_completed.append(observe)
+
+    react = _ToolThenMessageReact()
+    loop = _make_blocking_loop()
+    cast(_ModelRouterStub, loop._model_router).react = react
+    loop._tool_runner = cast(Any, _StubToolRunner())
+    loop._reviewer = cast(Any, _SpyReviewer())
+
+    await loop.run(LoopJob(context=context, system_instructions="SYSTEM"))
+
+    assert len(react.calls) == 2
+    assert _emitted_message_texts(context) == ["I checked that and can help."]
+    assert context.state.resolved_by_hook is None
+    assert _ready_statuses(context) == [{"stage": "completed"}]
+
+
+async def test_that_resolve_on_giving_up_is_reported_as_resolved_by_the_hook() -> None:
+    agent = replace(create_agent(), max_steps=1)
+    context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "please help")], agent=agent
+    )
+    context.state = ResponseState()
+    context.dependencies.hooks.on_giving_up.append(_resolve_hook)
+
+    react = _EmptyThenMessageReact()
+    loop = _make_blocking_loop()
+    cast(_ModelRouterStub, loop._model_router).react = react
+
+    await loop.run(LoopJob(context=context, system_instructions="SYSTEM"))
+
+    assert len(react.calls) == 1
+    assert _emitted_message_texts(context) == []
+    assert context.state.resolved_by_hook == "on_giving_up"
+    assert _ready_statuses(context) == [{"stage": "completed", "resolved_by_hook": "on_giving_up"}]
+
+
 # --- BAIL on the review hooks rejects immediately --------------------------------
 
 _DEFAULT_REJECTION_NOTE = "The review was rejected - please look into it."

@@ -2416,7 +2416,10 @@ class Agent:
                 should follow for the generated response.
 
         Returns:
-            The generated message text.
+            The generated message text, or an empty string when a hook resolved
+            the response without a message (e.g. RESOLVE from
+            ``on_tool_calls_completed`` after the agent called a tool that
+            means "send nothing now").
         """
         if session is None:
             session = Session.current
@@ -2430,7 +2433,15 @@ class Agent:
             for g in rules
         ]
         event = await app.sessions.utter(session.id, requests)
-        return cast(str, cast(dict[str, Any], event.data)["message"])
+        data = cast(dict[str, Any], event.data)
+        if event.kind == EventKind.MESSAGE:
+            return cast(str, data["message"])
+        if isinstance(data.get("data"), dict) and data["data"].get("resolved_by_hook"):
+            return ""
+        raise RuntimeError(
+            f"Utterance on session {session.id} failed with status "
+            f"'{data.get('status')}': {data.get('data')}"
+        )
 
     @classproperty
     def current(cls) -> Agent:

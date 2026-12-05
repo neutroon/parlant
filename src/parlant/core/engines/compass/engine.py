@@ -564,8 +564,9 @@ class CompassEngine(Engine):
 
             # Load the stable response context, but deliberately skip fill():
             # utter() is a direct response and must not match rules with a
-            # model or offer tools. The rules decided by code alone (such as
-            # MATCH_ALWAYS) still apply, as they would on any turn.
+            # model. The rules decided by code alone (such as MATCH_ALWAYS)
+            # still apply, as they would on any turn, and the tools are
+            # offered as on any turn, led by those of the matched rules.
             await self._matcher.preload(engine_context)
             await self._matcher.match_by_code(engine_context)
             await self._call_rule_handlers(engine_context)
@@ -583,7 +584,21 @@ class CompassEngine(Engine):
             )
 
             if not any(step.message.text.strip() for step in result.steps):
-                raise RuntimeError("Compass utter produced no message")
+                # Sending nothing is a valid outcome only when it was decided:
+                # a hook resolved the response (e.g. after the agent called a
+                # tool that means "send nothing now"). Otherwise it's a failure.
+                if engine_context.state.resolved_by_hook is None:
+                    raise RuntimeError(
+                        "Compass utter produced no message. To let the agent send "
+                        "nothing, give it a tool for that decision and return "
+                        "CompassHookResult.RESOLVE from an on_tool_calls_completed "
+                        "hook when that tool ran."
+                    )
+
+                self._logger.info(
+                    f"Utterance on session {engine_context.session.id} ended without a "
+                    f"message: resolved by {engine_context.state.resolved_by_hook}"
+                )
 
             async def finalize_utter(
                 latch: CancellationSuppressionLatch[bool],

@@ -1166,7 +1166,11 @@ class _ToolStepController:
             outcomes.setdefault(tool_call.name, []).append(
                 ToolCallOutcome(args=tool_call.args, result=result)
             )
-        await context.dependencies.hooks.call_on_tool_calls_completed(context, outcomes)
+        # RESOLVE ends the response once the results below are recorded (they are
+        # the record of why it ended): no further step runs.
+        verdict = await context.dependencies.hooks.call_on_tool_calls_completed_result(
+            context, outcomes
+        )
 
         step_parts: list[ToolResultPart] = []
         transient_call_ids: list[str] = []
@@ -1300,6 +1304,17 @@ class _ToolStepController:
                 parts=list(step_parts),
             )
         )
+
+        if verdict is CompassHookResult.RESOLVE:
+            # A hook decided the tools' outcome settles the response (e.g. the agent
+            # called a tool that means "send nothing now"). End the loop here: the
+            # turn sends nothing beyond what it already emitted.
+            self._logger.info(
+                f"A hook ended the response after tools ({', '.join(outcomes)}) on "
+                f"session {context.session.id}."
+            )
+            context.state.resolved_by_hook = "on_tool_calls_completed"
+            context.state.prepared_to_respond = True
 
     async def run_tool_call(
         self, context: EngineContext, tool_call: ToolCallPart
@@ -1531,9 +1546,15 @@ class BaseLoop(Loop):
             except _GiveUp as exc:
                 await self._give_up(job, state, str(exc), exc.kind)
 
+        # A response a hook ended says so, so a client can tell a turn that sent
+        # nothing by a hook's decision from one that failed to produce a message.
+        ready_data: dict[str, JSONSerializable] = {"stage": "completed"}
+        if job.context.state.resolved_by_hook is not None:
+            ready_data["resolved_by_hook"] = job.context.state.resolved_by_hook
+
         await job.context.session_event_emitter.emit_status_event(
             trace_id=job.context.tracer.trace_id,
-            data=StatusEventData(status="ready", data={"stage": "completed"}),
+            data=StatusEventData(status="ready", data=ready_data),
         )
 
         await job.context.dependencies.hooks.call_on_messages_emitted(
@@ -1808,6 +1829,7 @@ class BaseLoop(Loop):
                 f"{reason} A hook took over the final response on session "
                 f"{job.context.session.id} ({job.context.session.title or 'Untitled'})."
             )
+            job.context.state.resolved_by_hook = "on_giving_up"
             job.context.state.prepared_to_respond = True
             return
 

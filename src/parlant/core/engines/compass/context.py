@@ -256,6 +256,11 @@ class ResponseState:
     glossary_terms: set[Term] = field(default_factory=set)
     tool_events: list[EmittedEvent] = field(default_factory=list)
     prepared_to_respond: bool = False
+    # The hook point whose RESOLVE ended the response (``"on_tool_calls_completed"``
+    # or ``"on_giving_up"``), or None when the response ended on its own. A response
+    # a hook ended may carry no message: the hook decided that, so it is not a
+    # failure. Reported on the turn's final ``ready`` status as ``resolved_by_hook``.
+    resolved_by_hook: str | None = None
     message_events: list[EmittedEvent] = field(default_factory=list)
     usable_rules: list[Rule] = field(default_factory=list)
     # Bare cross-referential rules (no attachments; see matching/common.py for

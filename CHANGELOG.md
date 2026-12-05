@@ -35,6 +35,16 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ### Added
 
+- `RESOLVE` from `on_tool_calls_completed` ends the response after the
+  step's tools: their results are recorded, no further step runs, and the
+  turn sends no message beyond any already emitted. Use it to let the agent
+  decide to send nothing: give it a tool for that decision (with a `reason`
+  argument, recorded in the tool event), and resolve when that tool ran.
+  Before, the hook could only observe.
+- A turn's final `ready` status says when a hook ended the response:
+  `data.resolved_by_hook` is `"on_tool_calls_completed"` or `"on_giving_up"`,
+  and `EngineContext.state.resolved_by_hook` holds the same value. A client
+  can tell a turn that sent nothing by decision from one that failed.
 - `parlant.core.nlp.generation.GenerationRefusedError`: raised by a schematic
   generator when the provider declines the request. It carries `model` and the
   provider's `category`, and is never retried.
@@ -129,8 +139,19 @@ Each entry says what changed and what it means for you, under `Added`,
   applied as on a normal turn: its dependencies, priorities and exclusions
   count, and its `on_matched` handler and labels fire. Every agent retriever
   runs once for the utterance, and the rules it returns are followed. An
-  utterance still matches no rule with a model and offers no tools, so a rule
-  that has tools is not applied to it.
+  utterance still matches no rule with a model.
+- An utterance now offers the agent's tools as a normal turn does. Before, it
+  offered none, so a follow-up could not look anything up or act, and a rule
+  that has tools was not applied to it even when its `evaluation_func`
+  matched. Now a code-matched rule with tools applies with its tools, and the
+  tool selector picks the offered catalog as on any turn, led by the tools of
+  the matched rules.
+- An utterance that sends no message no longer always fails. When a hook
+  ended the response (`RESOLVE` from `on_tool_calls_completed` or
+  `on_giving_up`), the utterance succeeds: `Agent.utter` returns `""`, and the
+  `ai_agent` event endpoint returns the final `ready` status event, whose
+  `data` carries `resolved_by_hook`. An utterance with no message that no hook
+  ended still fails with an `error` status, as before.
 - On Gemini models served through the Interactions API, a response no longer
   fails with HTTP 400 ("function response turn comes immediately after a
   function call turn") when a tool result that answers no call (a retriever's

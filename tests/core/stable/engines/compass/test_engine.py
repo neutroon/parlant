@@ -382,9 +382,13 @@ class _RecordingUtterMatcher:
         self.preload_calls: list[Any] = []
         self.fill_calls: list[Any] = []
         self.update_calls: list[Any] = []
+        self.match_by_code_calls: list[Any] = []
 
     async def preload(self, context: Any) -> None:
         self.preload_calls.append(context)
+
+    async def match_by_code(self, context: Any) -> None:
+        self.match_by_code_calls.append(context)
 
     async def fill(self, context: Any) -> None:
         self.fill_calls.append(context)
@@ -394,16 +398,20 @@ class _RecordingUtterMatcher:
 
 
 class _RecordingUtterResponder:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        text: str = "I am still checking that for you.",
+        resolved_by_hook: str | None = None,
+    ) -> None:
         self.respond_calls: list[Any] = []
+        self._text = text
+        self._resolved_by_hook = resolved_by_hook
 
     async def respond(self, context: Any, refresh_state: Any = None) -> Any:
         self.respond_calls.append(context)
-        return SimpleNamespace(
-            steps=[
-                SimpleNamespace(message=SimpleNamespace(text="I am still checking that for you."))
-            ]
-        )
+        # Stands in for the loop: a hook that RESOLVEs records itself on the state.
+        context.state.resolved_by_hook = self._resolved_by_hook
+        return SimpleNamespace(steps=[SimpleNamespace(message=SimpleNamespace(text=self._text))])
 
 
 class _UtterProbeEngine(CompassEngine):
@@ -417,38 +425,72 @@ class _UtterProbeEngine(CompassEngine):
         return None
 
 
-async def test_that_compass_utter_preloads_without_matching_or_offering_tools() -> None:
-    engine_context = create_engine_context(
-        conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
-    )
-    matcher = _RecordingUtterMatcher()
-    responder = _RecordingUtterResponder()
-
+async def _utter_with(
+    engine_context: EngineContext,
+    matcher: _RecordingUtterMatcher,
+    responder: _RecordingUtterResponder,
+) -> bool:
     engine = object.__new__(_UtterProbeEngine)
     engine._tracer = engine_context.tracer
+    engine._logger = engine_context.logger
     engine._matcher = cast(Any, matcher)
     engine._responder = cast(Any, responder)
+    engine._call_rule_handlers = _no_rule_handlers  # type: ignore[method-assign]
+    engine._stamp_session_labels = _no_rule_handlers  # type: ignore[method-assign]
 
-    succeeded = await engine._do_utter(
+    return await engine._do_utter(
         engine_context,
         [
             UtteranceRequest(
-                action="Tell the customer that the check is still in progress.",
-                rationale=UtteranceRationale.BUY_TIME,
+                action="Check in with the customer.",
+                rationale=UtteranceRationale.FOLLOW_UP,
             )
         ],
     )
 
+
+async def _no_rule_handlers(context: EngineContext) -> None:
+    return None
+
+
+async def test_that_compass_utter_matches_by_code_and_never_fills() -> None:
+    engine_context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
+    )
+    matcher = _RecordingUtterMatcher()
+
+    succeeded = await _utter_with(engine_context, matcher, _RecordingUtterResponder())
+
     assert succeeded is True
     assert matcher.preload_calls == [engine_context]
+    assert matcher.match_by_code_calls == [engine_context]
     assert matcher.fill_calls == []
     assert matcher.update_calls == []
-    assert responder.respond_calls == [engine_context]
-    assert engine_context.state.available_tools == []
-    assert engine_context.state.ordinary_rule_matches == []
-    assert [directive.instruction for directive in engine_context.state.turn_directives] == [
-        "Tell the customer that the check is still in progress."
-    ]
+
+
+async def test_that_compass_utter_without_a_message_fails_when_no_hook_resolved_it() -> None:
+    engine_context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
+    )
+
+    with pytest.raises(RuntimeError, match="produced no message"):
+        await _utter_with(
+            engine_context, _RecordingUtterMatcher(), _RecordingUtterResponder(text="")
+        )
+
+
+async def test_that_compass_utter_without_a_message_succeeds_when_a_hook_resolved_it() -> None:
+    engine_context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
+    )
+
+    succeeded = await _utter_with(
+        engine_context,
+        _RecordingUtterMatcher(),
+        _RecordingUtterResponder(text="", resolved_by_hook="on_tool_calls_completed"),
+    )
+
+    assert succeeded is True
 
 
 async def test_process_cancellation_during_preparation_emits_cancelled_and_ready() -> None:

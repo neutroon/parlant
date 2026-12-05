@@ -1121,6 +1121,16 @@ class SessionModule:
                 kinds=event_kinds,
             )
 
+            if succeeded and not events:
+                # The engine succeeds with no message only when a hook resolved
+                # the response; its final ``ready`` status (naming the hook as
+                # ``resolved_by_hook``) is the outcome to return.
+                events = await self._session_store.list_events(
+                    session_id=session_id,
+                    trace_id=self._tracer.trace_id,
+                    kinds=[EventKind.STATUS],
+                )
+
             if not events:
                 raise RuntimeError(
                     f"Engine utter produced no {'message' if succeeded else 'status'} event"

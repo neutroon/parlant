@@ -112,8 +112,9 @@ A hook returns a `p.CompassHookResult` that decides what happens next:
   (see the table below): `RESOLVE` on `on_preparing` skips discovery/matching and
   responds directly (a dev-detected-greeting shortcut); on `on_reviewing_tool_calls`
   / `on_reviewing_message` it skips the reviewer, treating the calls/message as
-  approved/passed; on `on_giving_up` it skips the forced final message, because your
-  handler has answered instead. A hook point that defines no `RESOLVE` behavior
+  approved/passed; on `on_tool_calls_completed` it ends the response after the
+  tools, with no further step; on `on_giving_up` it skips the forced final message,
+  because your handler has answered instead. A hook point that defines no `RESOLVE` behavior
   treats it like `CALL_NEXT`.
 - **`BAIL`** — take the negative/stop branch of whatever this hook brackets. At the
   early turn gates (`on_acknowledging` / `on_acknowledged` / `on_preparing` /
@@ -200,6 +201,11 @@ response and emits whatever it wants (or nothing). See
 | `on_tool_calls_reviewed` | right after that review, before any regenerate | `CompassHookPayload.ToolCallsReviewed` (`tool_calls`, `passed`, `todo`, `adjusted_reasoning`) |
 | `on_calling_tools` | just before the approved tool calls run | `Sequence[ToolCallPart]` |
 | `on_tool_calls_completed` | the step's tool calls finished | `Mapping[str, list[CompassHookPayload.ToolCallOutcome]]` (by tool name) |
+
+On **`on_tool_calls_completed`**, `RESOLVE` ends the response once the step's
+results are recorded: no further step runs, so the turn sends no message beyond
+any already emitted. This is how the agent decides to stay silent — see
+[Let the agent decide to send nothing](#let-the-agent-decide-to-send-nothing).
 
 On **`on_reviewing_tool_calls`**, `RESOLVE` skips the reviewer and approves the
 calls as-is; `BAIL` skips it and rejects them — the step regenerates with
@@ -352,6 +358,49 @@ failing review:
 if payload.kind is p.CompassHookPayload.GiveUpKind.RETRIES_EXHAUSTED:
     ...
 ```
+
+### Let the agent decide to send nothing
+
+Sometimes the right reply is none: a follow-up to a customer who already said
+they're not interested, or a message that only says "thanks". Leave that choice
+to the agent with a tool, and end the response when it is called:
+
+```python
+@p.tool
+async def no_reply(reason: str) -> p.ToolResult:
+    """Send nothing this turn. Give the reason."""
+    return p.ToolResult(data={"reason": reason}, control={"lifespan": "session"})
+
+
+await agent.create_policy(
+    content="When no message would help the customer now, call no_reply instead of writing one.",
+    evaluation_func=p.MATCH_ALWAYS,
+    tools=[no_reply],
+)
+
+
+async def initialize_container(container: p.Container) -> None:
+    hooks = container[p.CompassHooks]
+
+    async def end_after_no_reply(
+        ctx: p.EngineContext,
+        outcomes: Mapping[str, list[p.CompassHookPayload.ToolCallOutcome]],
+        exc: Exception | None,
+    ) -> p.CompassHookResult:
+        if "no_reply" in outcomes:
+            return p.CompassHookResult.RESOLVE
+        return p.CompassHookResult.CALL_NEXT
+
+    hooks.on_tool_calls_completed.append(end_after_no_reply)
+```
+
+The turn then sends nothing, and says why: the `no_reply` call and its `reason`
+are in the turn's tool event, and the final `ready` status carries
+`data.resolved_by_hook = "on_tool_calls_completed"`. This holds for utterances
+too (`Agent.utter`, or an `ai_agent` event posted with `rules`): an utterance a
+hook ended without a message succeeds — `Agent.utter` returns `""` and the
+event endpoint returns that `ready` status — while one that produced no message
+on its own still fails.
 
 ### Reject a bad message without the reviewer
 

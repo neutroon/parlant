@@ -280,18 +280,24 @@ class Matcher:
         await self._select_tools(context, log_delta_from_fill=False)
 
     async def match_by_code(self, context: EngineContext) -> None:
-        """Match only the rules whose verdict comes from code, with no model call.
+        """Match only the rules whose verdict comes from code, with no model
+        call, then select the tools offered as a normal turn selects them.
 
-        For a response that must not match rules with a model or offer tools
-        (an utterance), but must still follow the agent's rules that apply
-        regardless of the conversation: the rules with a registered code
-        evaluator (e.g. ``MATCH_ALWAYS``) and the verdicts decided early. They
-        are recorded as a normal turn records them, so their dependencies,
-        priorities and exclusions apply. A rule that has tools is left out,
-        since no tool is offered. Every other rule keeps the verdict it would
-        have without matching: unmatched."""
+        For a response that must not match rules with a model (an utterance),
+        but must still follow the agent's rules that apply regardless of the
+        conversation: the rules with a registered code evaluator (e.g.
+        ``MATCH_ALWAYS``), tool-bearing ones included, and the verdicts decided
+        early. They are recorded as a normal turn records them, so their
+        dependencies, priorities and exclusions apply, and the tools of the
+        matched ones lead the offered catalog. Every other rule keeps the
+        verdict it would have without matching: unmatched."""
         with self._logger.scope("Matcher"), context.tracer.span("compass.matcher.match_by_code"):
-            await self._match_by_code(context)
+            # Tool preparation is independent of the verdicts, as in fill().
+            await safe_gather(
+                self._match_by_code(context),
+                self._tool_selector.prepare(context),
+            )
+            await self._select_tools(context, log_delta_from_fill=False)
 
     async def _match_by_code(self, context: EngineContext) -> None:
         rules = context.state.usable_rules
@@ -304,7 +310,6 @@ class Matcher:
             rule
             for rule in await self._rules_to_match(context, rules)
             if self._evaluator_registry.get(rule.id) is not None
-            and not self._check_if_has_tools(context, rule)
         ]
 
         code_evaluations = await self._rule_function_evaluator.evaluate(context, code_rules)

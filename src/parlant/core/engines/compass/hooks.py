@@ -134,8 +134,11 @@ class CompassHookResult(Enum):
     running the remaining hooks in the chain). What "this section" is depends on the
     hook: RESOLVE on ``on_preparing`` skips discovery/matching and responds
     directly; on ``on_reviewing_tool_calls`` / ``on_reviewing_message`` it skips the
-    reviewer, treating the calls/message as approved/passed. Hooks that define no
-    RESOLVE behavior treat it like CALL_NEXT."""
+    reviewer, treating the calls/message as approved/passed; on
+    ``on_tool_calls_completed`` it ends the response after the tools (no further
+    step, so no message unless one was already emitted); on ``on_giving_up`` it
+    skips the forced final message. Hooks that define no RESOLVE behavior treat it
+    like CALL_NEXT."""
 
     BAIL = auto()
     """Stop the chain and take the negative/stop branch of whatever this hook brackets:
@@ -208,7 +211,10 @@ class CompassHooks:
 
     on_tool_calls_completed: list[CompassHook] = field(default_factory=list)
     """Called right after the step's tool calls finish. Payload:
-    ``Mapping[str, list[ToolCallOutcome]]`` (by tool name)."""
+    ``Mapping[str, list[ToolCallOutcome]]`` (by tool name). RESOLVE ends the
+    response once the results are recorded: no further step runs, so the turn
+    sends no message beyond any already emitted (e.g. when a tool the agent
+    called means "send nothing this turn")."""
 
     on_reviewing_tool_calls: list[CompassHook] = field(default_factory=list)
     """Called just before the reviewer checks proposed tool calls. Payload:
@@ -284,6 +290,11 @@ class CompassHooks:
         self, context: EngineContext, outcomes: Mapping[str, list[ToolCallOutcome]]
     ) -> bool:
         return await self.call_hooks(self.on_tool_calls_completed, context, outcomes)
+
+    async def call_on_tool_calls_completed_result(
+        self, context: EngineContext, outcomes: Mapping[str, list[ToolCallOutcome]]
+    ) -> CompassHookResult:
+        return await self._call_hooks_result(self.on_tool_calls_completed, context, outcomes)
 
     async def call_on_tool_calls_reviewed(
         self, context: EngineContext, payload: ToolCallsReviewed

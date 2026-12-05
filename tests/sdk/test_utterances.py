@@ -22,7 +22,14 @@ The rules and retrieved data a response saw are read from the engine state in an
 from itertools import chain
 from typing import Any, Sequence, cast
 
+import httpx
+
 import parlant.sdk as p
+from parlant.core.container import Singleton
+from parlant.core.emissions import EventEmitter
+from parlant.core.engines.compass.engine import CompassEngine
+from parlant.core.engines.types import Context as EngineInfo
+from parlant.core.engines.types import UtteranceRequest
 
 from tests.sdk.utils import Context, SDKTest
 
@@ -170,3 +177,63 @@ class Test_that_a_customer_turn_runs_each_retriever_once_and_matches_code_matche
         assert self.retriever_calls == 1
         assert self.retrieved == [{"order": "A-17", "status": "shipped"}]
         assert str(self.policy.id) in self.matched_rule_ids
+
+
+class _SilentlyResolvedUtterEngine(CompassEngine):
+    """Ends every utterance the way a hook that RESOLVEs after the agent's
+    "send nothing" tool does: a final ``ready`` status naming the hook, and no
+    message. Deterministic, so the test needs no model."""
+
+    async def initialize(self, context: EngineInfo, event_emitter: EventEmitter) -> None:
+        pass
+
+    async def utter(
+        self,
+        context: EngineInfo,
+        event_emitter: EventEmitter,
+        requests: Sequence[UtteranceRequest],
+    ) -> bool:
+        await event_emitter.emit_status_event(
+            trace_id=self._tracer.trace_id,
+            data={
+                "status": "ready",
+                "data": {"stage": "completed", "resolved_by_hook": "on_tool_calls_completed"},
+            },
+        )
+        return True
+
+
+class Test_that_an_utterance_a_hook_ended_without_a_message_reports_the_ready_status(SDKTest):
+    async def configure_container(self, container: p.Container) -> p.Container:
+        container[_SilentlyResolvedUtterEngine] = Singleton(_SilentlyResolvedUtterEngine)
+        container[CompassEngine] = lambda c: c[_SilentlyResolvedUtterEngine]
+        return container
+
+    async def setup(self, server: p.Server) -> None:
+        self.agent = await server.create_agent(
+            id="utterance-agent-silent",
+            name="Shop assistant",
+            instructions="You help the customers of an online shop.",
+        )
+
+    async def run(self, ctx: Context) -> None:
+        created = await ctx.client.sessions.create(agent_id=self.agent.id, allow_greeting=False)
+        session = await ctx.server.get_session(id=created.id)
+
+        assert await self.agent.utter(session=session, rules=[{"content": "Follow up."}]) == ""
+
+        async with httpx.AsyncClient(base_url=f"http://localhost:{ctx.server.port}") as http:
+            response = await http.post(
+                f"/sessions/{created.id}/events",
+                json={
+                    "kind": "message",
+                    "source": "ai_agent",
+                    "rules": [{"action": "Follow up.", "rationale": "follow_up"}],
+                },
+            )
+
+        assert response.status_code == 201
+        event = response.json()
+        assert event["kind"] == "status"
+        assert event["data"]["status"] == "ready"
+        assert event["data"]["data"]["resolved_by_hook"] == "on_tool_calls_completed"
