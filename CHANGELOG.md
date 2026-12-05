@@ -151,12 +151,19 @@ Each entry says what changed and what it means for you, under `Added`,
   matched. Now a code-matched rule with tools applies with its tools, and the
   tool selector picks the offered catalog as on any turn, led by the tools of
   the matched rules. Picking it scores the tools with one embedding request
-  per utterance, as on a normal turn; no further model call is made. An
+  per utterance, as on a normal turn (and fails the utterance when the
+  embedder fails, as it fails a turn); no further model call is made. A
+  tool's `control={"mode": ...}` applies after an utterance as after a turn,
+  so a hand-off tool works in a follow-up. An
   utterance started from inside a tool or a background task is offered that
   tool too, as a normal turn is.
-- A queued response that a hook ended without a message (see above) now
-  counts as handled: its background results are consumed as when a message
-  is sent, instead of being dropped as a failed attempt.
+- A queued response or a customer turn that a hook ended without a message
+  (see above) now answers the background results it saw, as a sent message
+  does: a queued response is no longer dropped as a failed attempt, and a
+  turn no longer leaves those results for a follow-up to answer again.
+- A queued response's tool that calls `queue_response(after=...)` no longer
+  cancels the response it runs in (which dropped the new work); the work
+  runs and a later response answers it.
 - `Agent.utter` raises `RuntimeError` naming the status when the utterance
   fails. Before, it raised `KeyError` (`'message'`).
 - An utterance that sends no message no longer always fails. When a hook

@@ -130,6 +130,10 @@ class ResponseRun:
         self.inputs: Inputs = frozenset()
         self.snapshot_loaded = False
         self.visible = False
+        # A hook ended this response, possibly without a message (its final
+        # ``ready`` status names the hook as ``resolved_by_hook``). Sending
+        # nothing was then decided, so the inputs it saw are answered.
+        self.resolved_by_hook = False
 
     async def observe_inputs(self, inputs: Inputs) -> None:
         async with self._state.lock:
@@ -262,6 +266,13 @@ class CoordinatedEventEmitter(EventEmitter):
         metadata: Mapping[str, JSONSerializable] | None = None,
     ) -> StatusEventHandle:
         # Cancellation/completion must still reach listeners after supersession.
+        inner = data.get("data")
+        if (
+            data.get("status") == "ready"
+            and isinstance(inner, dict)
+            and inner.get("resolved_by_hook")
+        ):
+            self._run.resolved_by_hook = True
         return await self._emitter.emit_status_event(trace_id, data, metadata)
 
     @override
@@ -357,7 +368,7 @@ class LocalResponseCoordinator:
         state = run._state
         async with state.lock:
             if state.foreground is run:
-                if succeeded and run.visible:
+                if succeeded and (run.visible or run.resolved_by_hook):
                     self._consume(state, run)
                 state.foreground = None
                 state.changed.set()
@@ -399,6 +410,7 @@ class LocalResponseCoordinator:
                 and state.queued.snapshot_loaded
                 and not inputs <= state.queued.inputs
                 and state.rendering is not asyncio.current_task()
+                and _current_run.get() is not state.queued
                 and state.rendering is not None
             ):
                 state.rendering.cancel("New information superseded the unpublished reply")
@@ -415,6 +427,10 @@ class LocalResponseCoordinator:
                     state.queued is not None
                     and not state.queued.visible
                     and state.rendering is not None
+                    # A tool run by the queued reply itself registered it: the
+                    # reply must finish (its new work answers later), or the
+                    # tool is cancelled mid-call and the work is dropped.
+                    and _current_run.get() is not state.queued
                 ):
                     state.rendering.cancel("More background work was registered")
                 state.changed.set()

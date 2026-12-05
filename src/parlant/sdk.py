@@ -2366,8 +2366,10 @@ class Agent:
         This await acknowledges scheduling, not delivery. Multiple local requests
         coalesce. New data refreshes unpublished text; once text is visible,
         uncovered results produce one automatic continuation unless a customer
-        turn incorporates them first. Background replies use the responder only,
-        without fresh rule matching or tool calls, and respect manual mode.
+        turn incorporates them first. Background replies match no rule with a
+        model (rules decided by code still apply), offer the agent's tools as a
+        turn does, and respect manual mode. A reply a hook ended without a
+        message (e.g. after a "send nothing" tool) answers the results it saw.
 
         State and jobs live in this server process. Use session routing affinity:
         split-pod requests are not deduplicated, and restarts lose pending work.
@@ -2417,10 +2419,12 @@ class Agent:
                 should follow for the generated response.
 
         Returns:
-            The generated message text, or an empty string when a hook resolved
-            the response without a message (e.g. RESOLVE from
-            ``on_tool_calls_completed`` after the agent called a tool that
-            means "send nothing now").
+            The text of the last message the utterance sent, or an empty string
+            when a hook resolved the response before any message (e.g. RESOLVE
+            from ``on_tool_calls_completed`` after the agent called a tool that
+            means "send nothing now"). Text the agent wrote before a tool call
+            is a message too, so an utterance that wrote "One moment" and then
+            called that tool returns "One moment".
         """
         if session is None:
             session = Session.current

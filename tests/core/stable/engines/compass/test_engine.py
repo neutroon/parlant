@@ -383,12 +383,17 @@ class _RecordingUtterMatcher:
         self.fill_calls: list[Any] = []
         self.update_calls: list[Any] = []
         self.match_by_code_calls: list[Any] = []
+        self.session_mode_updates: list[Any] = []
 
     async def preload(self, context: Any) -> None:
         self.preload_calls.append(context)
 
     async def match_by_code(self, context: Any) -> None:
         self.match_by_code_calls.append(context)
+
+    async def record_session_mode_update(self, context: Any) -> None:
+        # Not a matcher method: recorded here so one probe tracks the utter path.
+        self.session_mode_updates.append(context)
 
     async def fill(self, context: Any) -> None:
         self.fill_calls.append(context)
@@ -437,6 +442,7 @@ async def _utter_with(
     engine._responder = cast(Any, responder)
     engine._call_rule_handlers = _no_rule_handlers  # type: ignore[method-assign]
     engine._stamp_session_labels = _no_rule_handlers  # type: ignore[method-assign]
+    engine._update_session_mode = matcher.record_session_mode_update  # type: ignore[method-assign]
 
     return await engine._do_utter(
         engine_context,
@@ -468,6 +474,8 @@ async def test_that_compass_utter_matches_by_code_and_never_fills() -> None:
     assert matcher.fill_calls == []
     assert matcher.update_calls == []
     assert responder.respond_calls == [engine_context]
+    # Tools run in an utterance may hand the session off, as on a normal turn.
+    assert matcher.session_mode_updates == [engine_context]
     assert [directive.instruction for directive in engine_context.state.turn_directives] == [
         "Check in with the customer."
     ]

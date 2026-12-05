@@ -226,7 +226,11 @@ has already started. If a new customer message interrupts a streaming reply,
 the already-persisted prefix stays and its stream is terminated without adding
 unpublished text.
 
-Background-only replies use the responder without fresh matching or tool calls.
+Background-only replies match no rule with a model (rules decided by code, such
+as `MATCH_ALWAYS`, still apply) and offer the agent's tools as a turn does. A
+reply or a customer turn that a hook ended without a message (see
+[Let the agent decide to send nothing](hooks.md#let-the-agent-decide-to-send-nothing))
+answers the results it saw, so no follow-up repeats them.
 Manual mode suppresses them, including a handoff that happens during generation.
 Stopping the active queued reply through the cancellation API also cancels its
 remaining local jobs and requests. `utter(rules=...)` remains the operation for

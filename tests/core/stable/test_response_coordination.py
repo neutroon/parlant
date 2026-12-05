@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Coroutine, Mapping
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -823,3 +823,95 @@ async def test_that_canceling_a_worker_before_its_first_step_does_not_orphan_reg
             "A canceled owner must not strand local queue state"
         )
         assert not ran_without_owner, "Work must not start under an already canceled owner"
+
+
+async def test_that_a_foreground_turn_a_hook_ended_without_a_message_answers_what_it_saw(
+    logger: Logger,
+) -> None:
+    from parlant.core.response_coordination import CoordinatedEventEmitter
+
+    class _StatusSink:
+        async def emit_status_event(self, trace_id: str, data: Any, metadata: Any = None) -> None:
+            return None
+
+    async with harness(logger) as h:
+        foreground = await h.coordinator.begin_foreground(SID)
+        await foreground.observe_inputs(h.inputs)
+        await h.coordinator.request(SID)
+
+        # The agent decided to send nothing (e.g. a no_reply tool a hook resolved):
+        # the turn's final ready status names the hook, and no message is published.
+        emitter = CoordinatedEventEmitter(cast(Any, _StatusSink()), foreground)
+        await emitter.emit_status_event(
+            "trace",
+            {
+                "status": "ready",
+                "data": {"stage": "completed", "resolved_by_hook": "on_tool_calls_completed"},
+            },
+        )
+
+        await h.coordinator.finish_foreground(foreground, succeeded=True)
+        await idle(h)
+        assert h.delivered == []
+
+
+async def test_that_a_foreground_turn_without_a_message_or_a_hook_decision_leaves_the_request(
+    logger: Logger,
+) -> None:
+    async with harness(logger) as h:
+        foreground = await h.coordinator.begin_foreground(SID)
+        await foreground.observe_inputs(h.inputs)
+        await h.coordinator.request(SID)
+        await h.coordinator.finish_foreground(foreground, succeeded=True)
+        await idle(h)
+        assert h.delivered == [h.inputs]
+
+
+class _SelfRegisteringHarness(Harness):
+    """A queued reply whose tool registers more background work while it runs."""
+
+    def __init__(self, background: BackgroundTaskService, logger: Logger) -> None:
+        super().__init__(background, logger)
+        self.registered = asyncio.Event()
+        self.release_job = asyncio.Event()
+        self.render_cancelled = False
+
+    async def render(self, run: ResponseRun) -> bool:
+        from parlant.core.response_coordination import response_run_scope
+
+        self.started_runs.append(run)
+        await run.observe_inputs(self.inputs)
+
+        async def job() -> None:
+            await self.release_job.wait()
+            self.inputs |= {"result:from-tool"}
+
+        async def tool() -> None:
+            await self.coordinator.request(SID, after=job())
+            self.registered.set()
+
+        if len(self.started_runs) == 1:
+            try:
+                with response_run_scope(run):
+                    # The engine runs tools in child tasks that inherit the run.
+                    await asyncio.create_task(tool())
+            except asyncio.CancelledError:
+                self.render_cancelled = True
+                raise
+        return await super().render(run) if len(self.started_runs) > 1 else False
+
+
+async def test_that_a_queued_reply_registering_work_from_its_own_tool_is_not_cancelled(
+    logger: Logger,
+) -> None:
+    async with BackgroundTaskService(logger) as background:
+        h = _SelfRegisteringHarness(background, logger)
+        await h.coordinator.request(SID)
+        await asyncio.wait_for(h.registered.wait(), timeout=2)
+        assert not h.render_cancelled
+
+        h.release_job.set()
+        await idle(h)
+        assert not h.render_cancelled
+        # The tool's work ran and its result was answered by a later reply.
+        assert h.delivered == [frozenset({"customer:first", "result:from-tool"})]

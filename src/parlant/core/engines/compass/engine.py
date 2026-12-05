@@ -582,6 +582,9 @@ class CompassEngine(Engine):
                 engine_context,
                 partial(self._refresh_state, rematch=False),
             )
+            # The utterance's tools may hand the session off (a tool result's
+            # control={"mode": ...}), as on a normal turn.
+            await self._update_session_mode(engine_context)
 
             if not any(step.message.text.strip() for step in result.steps):
                 # Sending nothing is a valid outcome only when it was decided:
