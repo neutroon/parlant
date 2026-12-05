@@ -231,7 +231,7 @@ as `MATCH_ALWAYS`, still apply) and offer the agent's tools as a turn does. A
 reply or a customer turn that a hook ended without a message (see
 [Let the agent decide to send nothing](hooks.md#let-the-agent-decide-to-send-nothing))
 answers the results it saw, so no follow-up repeats them.
-At most 3 automatic replies are sent between customer messages: a reply's
+At most 3 automatic replies run between customer messages (sent or failed): a reply's
 tools can start more background work, whose result would queue another reply,
 and the limit ends such a chain. Later results are still recorded and the next
 customer turn sees them. Override `ResponseCoordinationPolicy` in the container

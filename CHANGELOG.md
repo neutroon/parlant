@@ -38,12 +38,15 @@ Each entry says what changed and what it means for you, under `Added`,
 - A limit on automatic replies between customer messages:
   `ResponseCoordinationPolicy.get_max_automatic_continuations(session_id)`
   (default 3) caps the queued replies (`queue_response`) a session gets since
-  its latest customer turn began. Queued replies offer tools, and a tool can
+  its latest customer message. Queued replies offer tools, and a tool can
   start background work whose result queues another reply, so without it a
-  chain could go on with no customer input. Once reached, results are still
+  chain could go on with no customer input. Every reply that runs counts,
+  whether it sends a message or fails. Once reached, results are still
   recorded in the session (the next customer turn sees them), but no reply is
-  queued for them, and a warning is logged. Override the policy in the
-  container to change the limit. Counted in the server process.
+  queued for them, and a warning is logged; `queue_response` still returns,
+  since it acknowledges scheduling only. Override the policy in the container
+  to change the limit (a raising override falls back to the default).
+  Counted in the server process.
 - `RESOLVE` from `on_tool_calls_completed` ends the response after the
   step's tools: their results are recorded, no further step runs, and the
   turn sends no message beyond any already emitted. Use it to let the agent

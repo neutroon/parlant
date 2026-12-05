@@ -25,6 +25,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Itera
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, field
+from collections import OrderedDict
 import hashlib
 import json
 from typing import Any, Literal, Mapping, TypeVar, cast
@@ -64,6 +65,10 @@ def tool_input(trace_id: str, data: object) -> str:
             (trace_id + json.dumps(data, sort_keys=True, ensure_ascii=False)).encode()
         ).hexdigest()
     )
+
+
+def _customer_inputs(inputs: Inputs) -> Inputs:
+    return frozenset(i for i in inputs if i.startswith("customer:"))
 
 
 def response_inputs(events: Sequence[Event]) -> Inputs:
@@ -320,11 +325,13 @@ class ResponseCoordinationPolicy:
 
     def get_max_automatic_continuations(self, session_id: SessionId) -> int:
         """Return how many queued replies a session may get since its latest
-        customer turn began. Each reply may run tools, and a tool may start
-        more background work whose result queues another reply; this cap ends
-        such a chain. Once reached, further results are still recorded in the
-        session, but no reply is queued for them until the next customer turn
-        (which sees them). Counted in this server process."""
+        customer message. Each reply may run tools, and a tool may start more
+        background work whose result queues another reply; this cap ends such
+        a chain. Every reply that ran counts, whether it sent a message or not.
+        Once reached, further results are still recorded in the session, but no
+        reply is queued for them until the customer writes again (that turn
+        sees them). Counted in this server process. If this raises, the default
+        applies."""
         return 3
 
 
@@ -344,10 +351,12 @@ class LocalResponseCoordinator:
         self._render = render
         self._policy = policy or ResponseCoordinationPolicy()
         self._states: dict[SessionId, _SessionState] = {}
-        # Queued replies rendered per session since its latest customer turn
-        # began. Kept apart from the session state, which is discarded when
-        # idle, so a chain that pauses between results is still counted.
-        self._continuations: dict[SessionId, int] = {}
+        # Automatic replies per session since its latest customer message, keyed
+        # by the customer messages they followed (a new one starts the count
+        # again). Kept apart from the session state, which is discarded when
+        # idle, so a chain that pauses between results is still counted; bounded,
+        # evicting the least recently counted session.
+        self._continuations: OrderedDict[SessionId, tuple[Inputs, int]] = OrderedDict()
 
     @property
     def session_count(self) -> int:
@@ -388,9 +397,36 @@ class LocalResponseCoordinator:
             state.users -= 1
             self._discard_idle(state)
 
+    _MAX_COUNTED_SESSIONS = 10_000
+
+    def _continuations_since(self, session_id: SessionId, customer_inputs: Inputs) -> int:
+        entry = self._continuations.get(session_id)
+        if entry is None or entry[0] != customer_inputs:
+            return 0
+        return entry[1]
+
+    def _count_continuation(self, session_id: SessionId, customer_inputs: Inputs) -> None:
+        count = self._continuations_since(session_id, customer_inputs) + 1
+        self._continuations[session_id] = (customer_inputs, count)
+        self._continuations.move_to_end(session_id)
+        while len(self._continuations) > self._MAX_COUNTED_SESSIONS:
+            self._continuations.popitem(last=False)
+
+    def _continuation_limit(self, session_id: SessionId) -> int:
+        try:
+            return self._policy.get_max_automatic_continuations(session_id)
+        except Exception as error:
+            # A failing override must not take down the session's queue (and
+            # its registered work) with it.
+            default = ResponseCoordinationPolicy().get_max_automatic_continuations(session_id)
+            self._logger.error(
+                f"Automatic reply limit failed on session {session_id} "
+                f"({type(error).__name__}); using the default ({default})"
+            )
+            return default
+
     async def begin_foreground(self, session_id: SessionId) -> ResponseRun:
         async with self._access(session_id) as state:
-            self._continuations.pop(session_id, None)
             state.generation += 1
             run = ResponseRun(state, "foreground", self._read_inputs)
             state.foreground = run
@@ -581,14 +617,15 @@ class LocalResponseCoordinator:
                         _retain_live_inputs(state, current)
                         if not state.requests:
                             continue
-                        limit = self._policy.get_max_automatic_continuations(state.session_id)
-                        sent = self._continuations.get(state.session_id, 0)
+                        customer_inputs = _customer_inputs(current)
+                        limit = self._continuation_limit(state.session_id)
+                        sent = self._continuations_since(state.session_id, customer_inputs)
                         if sent >= limit:
                             # The results stay in the session; the next customer
                             # turn sees them. No reply is queued until then.
                             self._logger.warning(
                                 f"Queued reply not sent on session {state.session_id}: "
-                                f"{sent} automatic replies since the latest customer turn "
+                                f"{sent} automatic replies since the latest customer message "
                                 f"reached the limit ({limit}); "
                                 f"{len(state.requests)} request(s) dropped"
                             )
@@ -621,11 +658,13 @@ class LocalResponseCoordinator:
                         # when an integration omits that coverage boundary.
                         self._logger.error("Queued renderer did not report its input snapshot")
                         succeeded = False
+                    if succeeded is not None or run.own_jobs:
+                        # Every reply that ran counts, sent or failed, and so does a
+                        # superseded one whose tools started work: either can start
+                        # the next link of a chain.
+                        self._count_continuation(state.session_id, customer_inputs)
                     if succeeded is True:
                         self._consume(state, run)
-                        self._continuations[state.session_id] = (
-                            self._continuations.get(state.session_id, 0) + 1
-                        )
                     elif succeeded is False:
                         # Failed attempts do not spin/retry forever. Their data
                         # stays in history; a new request can retry explicitly.

@@ -18,6 +18,7 @@ from parlant.core.container import Container
 from parlant.core.customers import CustomerId
 from parlant.core.health import HealthReporter
 from parlant.core.loggers import Logger
+from parlant.core.response_coordination import ResponseCoordinationPolicy
 from parlant.core.sessions import SessionDocumentStore
 from parlant.core.tunnel_handlers.sessions import SessionTunnelHandlers
 from parlant.core.tunnels import TunnelRequest, TunnelRequestDispatcher
@@ -40,6 +41,7 @@ def session_module(store: Any) -> SessionModule:
         health_reporter=MagicMock(),
         store_provider=provider,
         application_context=MagicMock(),
+        response_coordination_policy=ResponseCoordinationPolicy(),
     )
 
 

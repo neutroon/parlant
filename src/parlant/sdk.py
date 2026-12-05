@@ -2370,6 +2370,9 @@ class Agent:
         model (rules decided by code still apply), offer the agent's tools as a
         turn does, and respect manual mode. A reply a hook ended without a
         message (e.g. after a "send nothing" tool) answers the results it saw.
+        At most ``ResponseCoordinationPolicy.get_max_automatic_continuations``
+        (default 3) queued replies run between customer messages; past that a
+        result is recorded but no reply is queued, and a warning is logged.
 
         State and jobs live in this server process. Use session routing affinity:
         split-pod requests are not deduplicated, and restarts lose pending work.

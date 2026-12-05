@@ -983,7 +983,7 @@ async def _result_arrives(h: Harness, name: str) -> None:
     await idle(h)
 
 
-async def test_that_automatic_replies_stop_at_the_limit_until_the_next_customer_turn(
+async def test_that_automatic_replies_stop_at_the_limit_until_the_customer_writes(
     logger: Logger,
 ) -> None:
     async with BackgroundTaskService(logger) as background:
@@ -996,12 +996,17 @@ async def test_that_automatic_replies_stop_at_the_limit_until_the_next_customer_
         assert len(h.delivered) == 2
         assert "result:three" not in h.delivered[-1]
 
-        # A customer turn resets the count: automatic replies resume after it.
+        # A processing run that isn't a customer message doesn't reset the count.
         foreground = await h.coordinator.begin_foreground(SID)
         await h.coordinator.finish_foreground(foreground, succeeded=False)
         await _result_arrives(h, "four")
+        assert len(h.delivered) == 2
+
+        # A new customer message does: automatic replies resume after it.
+        h.inputs |= {"customer:second"}
+        await _result_arrives(h, "five")
         assert len(h.delivered) == 3
-        assert {"result:three", "result:four"} <= h.delivered[-1]
+        assert {"result:four", "result:five", "customer:second"} <= h.delivered[-1]
 
 
 async def test_that_the_default_limit_allows_three_automatic_replies(logger: Logger) -> None:
@@ -1011,25 +1016,95 @@ async def test_that_the_default_limit_allows_three_automatic_replies(logger: Log
         assert len(h.delivered) == 3
 
 
-async def test_that_a_chain_through_registered_work_stops_at_the_limit(logger: Logger) -> None:
-    # Each reply's result starts more work whose result queues another reply:
-    # the limit, not the model, ends the chain.
+class _FailingHarness(_CappedHarness):
+    """Replies that run and fail (e.g. no message and no resolving hook)."""
+
+    async def render(self, run: ResponseRun) -> bool:
+        self.started_runs.append(run)
+        await run.observe_inputs(self.inputs)
+        return False
+
+
+async def test_that_failed_automatic_replies_count_toward_the_limit(logger: Logger) -> None:
     async with BackgroundTaskService(logger) as background:
-        h = _CappedHarness(background, logger, limit=2)
-        rounds = 0
+        h = _FailingHarness(background, logger, limit=2)
+        for name in ("one", "two", "three", "four"):
+            await _result_arrives(h, name)
+        assert len(h.started_runs) == 2
+
+
+async def test_that_a_failing_limit_override_falls_back_to_the_default(logger: Logger) -> None:
+    from parlant.core.response_coordination import (
+        LocalResponseCoordinator,
+        ResponseCoordinationPolicy,
+    )
+
+    class _Broken(ResponseCoordinationPolicy):
+        def get_max_automatic_continuations(self, session_id: SessionId) -> int:
+            raise KeyError("settings")
+
+    async with harness(logger) as h:
+        h.coordinator = LocalResponseCoordinator(
+            background_tasks=h.coordinator._background,
+            logger=logger,
+            read_inputs=h.read_inputs,
+            render=h.render,
+            policy=_Broken(),
+        )
+        for name in ("one", "two", "three", "four"):
+            await _result_arrives(h, name)
+        assert len(h.delivered) == 3
+
+
+class _ChainingHarness(_CappedHarness):
+    """Each reply's tool starts background work whose result queues the next
+    reply, as a model that keeps calling a work-starting tool would."""
+
+    def __init__(self, background: BackgroundTaskService, logger: Logger, limit: int) -> None:
+        super().__init__(background, logger, limit)
+        self.works_started = 0
+
+    async def render(self, run: ResponseRun) -> bool:
+        from parlant.core.response_coordination import response_run_scope
+
+        self.started_runs.append(run)
+        snapshot = self.inputs
+        await run.observe_inputs(snapshot)
+        self.works_started += 1
+        index = self.works_started
+
+        published = asyncio.Event()
 
         async def work() -> None:
-            nonlocal rounds
-            rounds += 1
-            h.inputs |= {f"result:{rounds}"}
-            if rounds < 6:
-                await h.coordinator.request(SID, after=work())
+            # Finishes after the reply is out ("I've started the check").
+            await published.wait()
+            self.inputs |= {f"result:{index}"}
 
-        await h.coordinator.request(SID, after=work())
-        for _ in range(20):
+        with response_run_scope(run):
+            await asyncio.create_task(self.coordinator.request(SID, after=work()))
+
+        async def deliver() -> None:
+            self.delivered.append(snapshot)
+
+        await run.publish(deliver, visible=True)
+        published.set()
+        return True
+
+
+async def test_that_a_chain_through_replies_and_their_work_stops_at_the_limit(
+    logger: Logger,
+) -> None:
+    async with BackgroundTaskService(logger) as background:
+        h = _ChainingHarness(background, logger, limit=2)
+        await h.coordinator.request(SID)
+        for _ in range(50):
             await idle(h)
-            if rounds >= 6:
-                break
             await asyncio.sleep(0.01)
+            if h.coordinator.session_count == 0:
+                break
         await idle(h)
-        assert len(h.delivered) <= 2
+        # The limit, not the model, ends the chain: two replies, and the
+        # second reply's work result is recorded with no reply queued for it.
+        assert len(h.delivered) == 2
+        assert h.works_started == 2
+        assert "result:2" in h.inputs
