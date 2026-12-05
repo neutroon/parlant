@@ -454,7 +454,9 @@ class Test_that_api_cancellation_stops_a_queued_reply(
         assert ctx.container[Application].sessions.response_coordinator.session_count == 0
 
 
-class Test_that_background_only_followups_do_not_run_fresh_matching_or_tools(QueuedSDKTest):
+class Test_that_background_only_followups_do_not_run_fresh_matching(QueuedSDKTest):
+    # A follow-up is offered the agent's tools as a turn is, but matches no rule
+    # with a model, and has no reason to repeat a lookup whose result it has.
     async def setup(self, server: p.Server) -> None:
         await super().setup(server)
         self.normal_turns = 0

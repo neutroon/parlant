@@ -578,15 +578,14 @@ class CompassEngine(Engine):
             # Retrievers stage their results when the response starts generating;
             # refreshing without a re-match folds the rules they return into the
             # response, as on a low-effort turn, at no model cost.
-            result = await self._responder.respond(
+            await self._responder.respond(
                 engine_context,
                 partial(self._refresh_state, rematch=False),
             )
-            # The utterance's tools may hand the session off (a tool result's
-            # control={"mode": ...}), as on a normal turn.
-            await self._update_session_mode(engine_context)
 
-            if not any(step.message.text.strip() for step in result.steps):
+            # What the customer was sent, not what the steps wrote: a step's
+            # text may be a preamble that was never emitted.
+            if not any(text.strip() for text in engine_context.state.emitted_messages):
                 # Sending nothing is a valid outcome only when it was decided:
                 # a hook resolved the response (e.g. after the agent called a
                 # tool that means "send nothing now"). Otherwise it's a failure.
@@ -602,6 +601,10 @@ class CompassEngine(Engine):
                     f"Utterance on session {engine_context.session.id} ended without a "
                     f"message: resolved by {engine_context.state.resolved_by_hook}"
                 )
+
+            # The utterance's tools may hand the session off (a tool result's
+            # control={"mode": ...}), as on a normal turn; only once it succeeded.
+            await self._update_session_mode(engine_context)
 
             async def finalize_utter(
                 latch: CancellationSuppressionLatch[bool],

@@ -875,14 +875,17 @@ class _SelfRegisteringHarness(Harness):
         self.registered = asyncio.Event()
         self.release_job = asyncio.Event()
         self.render_cancelled = False
+        self.run_seen_by_job: list[object] = []
 
     async def render(self, run: ResponseRun) -> bool:
-        from parlant.core.response_coordination import response_run_scope
+        from parlant.core.response_coordination import _current_run, response_run_scope
 
         self.started_runs.append(run)
-        await run.observe_inputs(self.inputs)
+        snapshot = self.inputs
+        await run.observe_inputs(snapshot)
 
         async def job() -> None:
+            self.run_seen_by_job.append(_current_run.get())
             await self.release_job.wait()
             self.inputs |= {"result:from-tool"}
 
@@ -898,20 +901,29 @@ class _SelfRegisteringHarness(Harness):
             except asyncio.CancelledError:
                 self.render_cancelled = True
                 raise
-        return await super().render(run) if len(self.started_runs) > 1 else False
+
+        async def deliver() -> None:
+            self.delivered.append(snapshot)
+
+        await run.publish(deliver, visible=True)
+        return True
 
 
-async def test_that_a_queued_reply_registering_work_from_its_own_tool_is_not_cancelled(
+async def test_that_a_queued_reply_registering_work_from_its_own_tool_still_publishes(
     logger: Logger,
 ) -> None:
     async with BackgroundTaskService(logger) as background:
         h = _SelfRegisteringHarness(background, logger)
         await h.coordinator.request(SID)
         await asyncio.wait_for(h.registered.wait(), timeout=2)
-        assert not h.render_cancelled
 
         h.release_job.set()
         await idle(h)
         assert not h.render_cancelled
-        # The tool's work ran and its result was answered by a later reply.
-        assert h.delivered == [frozenset({"customer:first", "result:from-tool"})]
+        # The reply published ("I've started the check"), and its tool's work ran
+        # outside that reply and was answered by one later reply.
+        assert h.delivered == [
+            frozenset({"customer:first"}),
+            frozenset({"customer:first", "result:from-tool"}),
+        ]
+        assert h.run_seen_by_job == [None]

@@ -134,6 +134,9 @@ class ResponseRun:
         # ``ready`` status names the hook as ``resolved_by_hook``). Sending
         # nothing was then decided, so the inputs it saw are answered.
         self.resolved_by_hook = False
+        # Background work this run's own tools registered (by registration
+        # sequence). It answers later, so it doesn't hold this run's publication.
+        self.own_jobs: set[int] = set()
 
     async def observe_inputs(self, inputs: Inputs) -> None:
         async with self._state.lock:
@@ -158,7 +161,7 @@ class ResponseRun:
                 unseen = any(
                     not request.inputs <= self.inputs for request in state.requests.values()
                 )
-                if self.kind == "queued" and state.jobs:
+                if self.kind == "queued" and any(seq not in self.own_jobs for seq in state.jobs):
                     raise ResponseSuperseded("Registered background work is still pending")
                 if unseen and (self.kind == "queued" or not state.jobs):
                     raise ResponseSuperseded("New information arrived after the response snapshot")
@@ -171,6 +174,18 @@ class ResponseRun:
 
 
 _current_run: ContextVar[ResponseRun | None] = ContextVar("queued_response_run", default=None)
+
+
+def status_resolved_by_hook(data: object) -> str | None:
+    """The hook point named by a final ``ready`` status's data whose response a
+    hook ended (``data.resolved_by_hook``), or None for any other status."""
+    if not isinstance(data, dict) or data.get("status") != "ready":
+        return None
+    inner = data.get("data")
+    if not isinstance(inner, dict):
+        return None
+    value = inner.get("resolved_by_hook")
+    return value if isinstance(value, str) and value else None
 
 
 @contextmanager
@@ -266,12 +281,7 @@ class CoordinatedEventEmitter(EventEmitter):
         metadata: Mapping[str, JSONSerializable] | None = None,
     ) -> StatusEventHandle:
         # Cancellation/completion must still reach listeners after supersession.
-        inner = data.get("data")
-        if (
-            data.get("status") == "ready"
-            and isinstance(inner, dict)
-            and inner.get("resolved_by_hook")
-        ):
+        if status_resolved_by_hook(data) is not None:
             self._run.resolved_by_hook = True
         return await self._emitter.emit_status_event(trace_id, data, metadata)
 
@@ -423,6 +433,14 @@ class LocalResponseCoordinator:
                 state.sequence += 1
                 registration = state.sequence
                 state.jobs[registration] = None
+                registered_by_queued = (
+                    state.queued is not None and _current_run.get() is state.queued
+                )
+                if registered_by_queued and state.queued is not None:
+                    # The queued reply's own tool registered it: the reply may
+                    # still publish (e.g. "I've started the check"), and the
+                    # work's result is answered by a later reply.
+                    state.queued.own_jobs.add(registration)
                 if (
                     state.queued is not None
                     and not state.queued.visible
@@ -430,7 +448,7 @@ class LocalResponseCoordinator:
                     # A tool run by the queued reply itself registered it: the
                     # reply must finish (its new work answers later), or the
                     # tool is cancelled mid-call and the work is dropped.
-                    and _current_run.get() is not state.queued
+                    and not registered_by_queued
                 ):
                     state.rendering.cancel("More background work was registered")
                 state.changed.set()
@@ -442,9 +460,14 @@ class LocalResponseCoordinator:
             async with state.lock:
                 if state.closed:
                     raise RuntimeError("The queued response is shutting down")
+                # The work runs outside any response run, even when a run's tool
+                # registered it: its results are new inputs, not that run's own.
+                work_context = copy_context()
+                work_context.run(_current_run.set, None)
                 task = asyncio.create_task(
                     self._work(state, registration, work),
                     name=f"queued-response-work:{session_id}:{registration}",
+                    context=work_context,
                 )
                 # A task canceled before its first step never enters _work's
                 # try/finally; close the unstarted application coroutine too.

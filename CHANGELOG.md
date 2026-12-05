@@ -162,8 +162,9 @@ Each entry says what changed and what it means for you, under `Added`,
   does: a queued response is no longer dropped as a failed attempt, and a
   turn no longer leaves those results for a follow-up to answer again.
 - A queued response's tool that calls `queue_response(after=...)` no longer
-  cancels the response it runs in (which dropped the new work); the work
-  runs and a later response answers it.
+  cancels the response it runs in (which dropped the new work), and that
+  work doesn't hold the response back: it publishes (e.g. "I've started the
+  check"), the work runs outside it, and a later response answers the work.
 - `Agent.utter` raises `RuntimeError` naming the status when the utterance
   fails. Before, it raised `KeyError` (`'message'`).
 - An utterance that sends no message no longer always fails. When a hook

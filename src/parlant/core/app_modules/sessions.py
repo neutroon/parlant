@@ -38,6 +38,7 @@ from parlant.core.response_coordination import (
     ResponseRun,
     response_inputs,
     response_run_scope,
+    status_resolved_by_hook,
 )
 from parlant.core.sessions import (
     AgentState,
@@ -131,16 +132,9 @@ class _ActiveProcessingTask:
 def resolved_by_hook(event: Event) -> str | None:
     """The hook point named by a final ``ready`` status whose response a hook
     ended (``data.resolved_by_hook``), or None for any other event."""
-    if event.kind != EventKind.STATUS or not isinstance(event.data, dict):
+    if event.kind != EventKind.STATUS:
         return None
-    data = cast(Mapping[str, Any], event.data)
-    if data.get("status") != "ready":
-        return None
-    inner = data.get("data")
-    if not isinstance(inner, dict):
-        return None
-    value = inner.get("resolved_by_hook")
-    return value if isinstance(value, str) and value else None
+    return status_resolved_by_hook(event.data)
 
 
 class SessionModule:

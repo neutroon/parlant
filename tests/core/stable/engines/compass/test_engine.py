@@ -407,15 +407,20 @@ class _RecordingUtterResponder:
         self,
         text: str = "I am still checking that for you.",
         resolved_by_hook: str | None = None,
+        emitted: bool | None = None,
     ) -> None:
         self.respond_calls: list[Any] = []
+        self._emitted = bool(text) if emitted is None else emitted
         self._text = text
         self._resolved_by_hook = resolved_by_hook
 
     async def respond(self, context: Any, refresh_state: Any = None) -> Any:
         self.respond_calls.append(context)
-        # Stands in for the loop: a hook that RESOLVEs records itself on the state.
+        # Stands in for the loop: a hook that RESOLVEs records itself on the state,
+        # and what was sent is recorded as each message is emitted.
         context.state.resolved_by_hook = self._resolved_by_hook
+        if self._emitted:
+            context.state.emitted_messages.append(self._text)
         return SimpleNamespace(steps=[SimpleNamespace(message=SimpleNamespace(text=self._text))])
 
 
@@ -486,9 +491,27 @@ async def test_that_compass_utter_without_a_message_fails_when_no_hook_resolved_
         conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
     )
 
+    matcher = _RecordingUtterMatcher()
+
+    with pytest.raises(RuntimeError, match="produced no message"):
+        await _utter_with(engine_context, matcher, _RecordingUtterResponder(text=""))
+
+    # A failed utterance hands nothing off.
+    assert matcher.session_mode_updates == []
+
+
+async def test_that_compass_utter_fails_when_its_step_text_was_never_sent() -> None:
+    # A step wrote text (e.g. a tool preamble the policy suppressed), but no
+    # message reached the customer and no hook resolved the response.
+    engine_context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
+    )
+
     with pytest.raises(RuntimeError, match="produced no message"):
         await _utter_with(
-            engine_context, _RecordingUtterMatcher(), _RecordingUtterResponder(text="")
+            engine_context,
+            _RecordingUtterMatcher(),
+            _RecordingUtterResponder(text="Let me check.", emitted=False),
         )
 
 
