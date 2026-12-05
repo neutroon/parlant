@@ -35,6 +35,7 @@ from parlant.core.response_coordination import (
     CoordinatedEventEmitter,
     Inputs,
     LocalResponseCoordinator,
+    ResponseCoordinationPolicy,
     ResponseRun,
     response_inputs,
     response_run_scope,
@@ -152,6 +153,7 @@ class SessionModule:
         health_reporter: HealthReporter,
         store_provider: StoreProvider,
         application_context: ApplicationContext,
+        response_coordination_policy: ResponseCoordinationPolicy,
     ):
         self._application_context = application_context
         self._request_context = request_context
@@ -174,6 +176,7 @@ class SessionModule:
             logger=self._logger,
             read_inputs=self._read_response_inputs,
             render=self._render_queued_response,
+            policy=response_coordination_policy,
         )
 
     async def _read_response_inputs(self, session_id: SessionId) -> Inputs:

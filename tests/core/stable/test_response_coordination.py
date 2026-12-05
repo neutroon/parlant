@@ -734,7 +734,9 @@ async def test_that_bursts_with_varied_job_completion_orders_keep_every_successf
 async def test_that_repeated_idle_retirement_can_start_the_same_session_again(
     logger: Logger,
 ) -> None:
-    async with harness(logger) as h:
+    # About retirement, not the automatic-reply limit: lift the limit.
+    async with BackgroundTaskService(logger) as background:
+        h = _CappedHarness(background, logger, limit=1_000)
         snapshots = []
         for index in range(25):
             h.inputs |= {f"result:wave-{index}"}
@@ -951,3 +953,83 @@ async def test_that_a_resolving_hook_can_queue_a_follow_up_for_later(logger: Log
         await h.coordinator.finish_foreground(foreground, succeeded=True)
         await idle(h)
         assert h.delivered == [h.inputs]
+
+
+class _CappedHarness(Harness):
+    def __init__(self, background: BackgroundTaskService, logger: Logger, limit: int) -> None:
+        from parlant.core.response_coordination import (
+            LocalResponseCoordinator,
+            ResponseCoordinationPolicy,
+        )
+
+        super().__init__(background, logger)
+
+        class _Policy(ResponseCoordinationPolicy):
+            def get_max_automatic_continuations(self, session_id: SessionId) -> int:
+                return limit
+
+        self.coordinator = LocalResponseCoordinator(
+            background_tasks=background,
+            logger=logger,
+            read_inputs=self.read_inputs,
+            render=self.render,
+            policy=_Policy(),
+        )
+
+
+async def _result_arrives(h: Harness, name: str) -> None:
+    h.inputs |= {f"result:{name}"}
+    await h.coordinator.request(SID)
+    await idle(h)
+
+
+async def test_that_automatic_replies_stop_at_the_limit_until_the_next_customer_turn(
+    logger: Logger,
+) -> None:
+    async with BackgroundTaskService(logger) as background:
+        h = _CappedHarness(background, logger, limit=2)
+
+        # A chain of background results, each of which would queue a reply.
+        await _result_arrives(h, "one")
+        await _result_arrives(h, "two")
+        await _result_arrives(h, "three")
+        assert len(h.delivered) == 2
+        assert "result:three" not in h.delivered[-1]
+
+        # A customer turn resets the count: automatic replies resume after it.
+        foreground = await h.coordinator.begin_foreground(SID)
+        await h.coordinator.finish_foreground(foreground, succeeded=False)
+        await _result_arrives(h, "four")
+        assert len(h.delivered) == 3
+        assert {"result:three", "result:four"} <= h.delivered[-1]
+
+
+async def test_that_the_default_limit_allows_three_automatic_replies(logger: Logger) -> None:
+    async with harness(logger) as h:
+        for name in ("one", "two", "three", "four"):
+            await _result_arrives(h, name)
+        assert len(h.delivered) == 3
+
+
+async def test_that_a_chain_through_registered_work_stops_at_the_limit(logger: Logger) -> None:
+    # Each reply's result starts more work whose result queues another reply:
+    # the limit, not the model, ends the chain.
+    async with BackgroundTaskService(logger) as background:
+        h = _CappedHarness(background, logger, limit=2)
+        rounds = 0
+
+        async def work() -> None:
+            nonlocal rounds
+            rounds += 1
+            h.inputs |= {f"result:{rounds}"}
+            if rounds < 6:
+                await h.coordinator.request(SID, after=work())
+
+        await h.coordinator.request(SID, after=work())
+        for _ in range(20):
+            await idle(h)
+            if rounds >= 6:
+                break
+            await asyncio.sleep(0.01)
+        await idle(h)
+        assert len(h.delivered) <= 2

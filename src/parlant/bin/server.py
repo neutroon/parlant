@@ -164,6 +164,7 @@ from parlant.core.glossary import GlossaryStore, GlossaryVectorStore
 from parlant.core.engines.compass.engine import CompassEngine
 from parlant.core.engines.compass.context import CompassDependencies
 from parlant.core.engines.compass.optimization_policy import CompassOptimizationPolicy
+from parlant.core.response_coordination import ResponseCoordinationPolicy
 from parlant.core.engines.compass.preambles import PreambleConfigurationProvider
 from parlant.core.engines.compass.matcher import Matcher as CompassMatcher
 from parlant.core.engines.compass.matching.rule_evaluation import TurnEvaluator
@@ -831,6 +832,7 @@ async def setup_container() -> AsyncGenerator[Container, None]:
         EvaluationSchedulingPolicy(),
     )
     _define_singleton(c, CompassOptimizationPolicy, CompassOptimizationPolicy)
+    _define_singleton(c, ResponseCoordinationPolicy, ResponseCoordinationPolicy)
     _define_singleton(c, PreambleConfigurationProvider, PreambleConfigurationProvider)
     _define_singleton(c, CompassDependencies, CompassDependencies)
     _define_singleton(c, EvaluationScheduler, EvaluationScheduler)

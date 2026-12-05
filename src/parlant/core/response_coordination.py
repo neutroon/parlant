@@ -313,6 +313,21 @@ class CoordinatedEventEmitter(EventEmitter):
         return await self._emitter.emit_custom_event(trace_id, data, metadata, source=source)
 
 
+class ResponseCoordinationPolicy:
+    """Limits on the replies the server sends on its own, from background work
+    results (``queue_response``), between customer messages. Override it in the
+    container to change them."""
+
+    def get_max_automatic_continuations(self, session_id: SessionId) -> int:
+        """Return how many queued replies a session may get since its latest
+        customer turn began. Each reply may run tools, and a tool may start
+        more background work whose result queues another reply; this cap ends
+        such a chain. Once reached, further results are still recorded in the
+        session, but no reply is queued for them until the next customer turn
+        (which sees them). Counted in this server process."""
+        return 3
+
+
 class LocalResponseCoordinator:
     def __init__(
         self,
@@ -321,12 +336,18 @@ class LocalResponseCoordinator:
         logger: Logger,
         read_inputs: Callable[[SessionId], Awaitable[Inputs]],
         render: Callable[[ResponseRun], Coroutine[Any, Any, bool]],
+        policy: ResponseCoordinationPolicy | None = None,
     ) -> None:
         self._background = background_tasks
         self._logger = logger
         self._read_inputs = read_inputs
         self._render = render
+        self._policy = policy or ResponseCoordinationPolicy()
         self._states: dict[SessionId, _SessionState] = {}
+        # Queued replies rendered per session since its latest customer turn
+        # began. Kept apart from the session state, which is discarded when
+        # idle, so a chain that pauses between results is still counted.
+        self._continuations: dict[SessionId, int] = {}
 
     @property
     def session_count(self) -> int:
@@ -369,6 +390,7 @@ class LocalResponseCoordinator:
 
     async def begin_foreground(self, session_id: SessionId) -> ResponseRun:
         async with self._access(session_id) as state:
+            self._continuations.pop(session_id, None)
             state.generation += 1
             run = ResponseRun(state, "foreground", self._read_inputs)
             state.foreground = run
@@ -559,6 +581,19 @@ class LocalResponseCoordinator:
                         _retain_live_inputs(state, current)
                         if not state.requests:
                             continue
+                        limit = self._policy.get_max_automatic_continuations(state.session_id)
+                        sent = self._continuations.get(state.session_id, 0)
+                        if sent >= limit:
+                            # The results stay in the session; the next customer
+                            # turn sees them. No reply is queued until then.
+                            self._logger.warning(
+                                f"Queued reply not sent on session {state.session_id}: "
+                                f"{sent} automatic replies since the latest customer turn "
+                                f"reached the limit ({limit}); "
+                                f"{len(state.requests)} request(s) dropped"
+                            )
+                            state.requests.clear()
+                            continue
                         selected = max(state.requests)
                         attempt = frozenset(state.requests)
                         context = state.requests[selected].context
@@ -588,6 +623,9 @@ class LocalResponseCoordinator:
                         succeeded = False
                     if succeeded is True:
                         self._consume(state, run)
+                        self._continuations[state.session_id] = (
+                            self._continuations.get(state.session_id, 0) + 1
+                        )
                     elif succeeded is False:
                         # Failed attempts do not spin/retry forever. Their data
                         # stays in history; a new request can retry explicitly.
