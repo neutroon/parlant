@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 import os
@@ -417,7 +418,12 @@ async def container(
         container[RateLimiter] = rate_limiter
         await model_configuration.configure(
             ModelScope.server(),
-            {"*": "gemini", "test": ModelConfig("test:bare")},
+            {
+                # PARLANT_TEST_MODELS (a JSON route map) runs the tests on other
+                # providers, e.g. '{"*": "anthropic", "embedding": "gemini"}'.
+                **json.loads(os.environ.get("PARLANT_TEST_MODELS", '{"*": "gemini"}')),
+                "test": ModelConfig("test:bare"),
+            },
         )
         container[TurnEvaluator] = Singleton(RuleRanker)
         container[DependencyEvaluationPreconditionProvider] = Singleton(

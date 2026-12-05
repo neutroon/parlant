@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import asyncio
+import json
+import os
 from dataclasses import dataclass
 from datetime import timedelta
 import time
@@ -343,7 +345,9 @@ class SDKTest:
     INSTANCE_ID = "sdk-test-instance"
     SECRET_LOADER: p.SecretLoader | None = None
     # Model routes for the test server; override to run a test on another provider.
-    MODELS: Mapping[str, str] = {"*": "gemini"}
+    # PARLANT_TEST_MODELS (a JSON route map) replaces the default for every test,
+    # e.g. '{"*": "anthropic", "embedding": "gemini"}'.
+    MODELS: Mapping[str, str] = json.loads(os.environ.get("PARLANT_TEST_MODELS", '{"*": "gemini"}'))
     # Authentication for the test server; when set, the test client calls as
     # the admin, and a test can send a message as a customer by its token.
     AUTH: p.AuthConfig | None = None
