@@ -420,8 +420,14 @@ async def container(
             ModelScope.server(),
             {
                 # PARLANT_TEST_MODELS (a JSON route map) runs the tests on other
-                # providers, e.g. '{"*": "anthropic", "embedding": "gemini"}'.
-                **json.loads(os.environ.get("PARLANT_TEST_MODELS", '{"*": "gemini"}')),
+                # providers, e.g. '{"*": "anthropic", "embedding":
+                # "gemini:gemini-embedding-2"}' ("*" takes a bare provider name).
+                **{
+                    route: value if route == "*" else ModelConfig(value)
+                    for route, value in json.loads(
+                        os.environ.get("PARLANT_TEST_MODELS", '{"*": "gemini"}')
+                    ).items()
+                },
                 "test": ModelConfig("test:bare"),
             },
         )

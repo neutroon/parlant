@@ -340,14 +340,24 @@ class Context:
         return get_message(agent_message)
 
 
+def model_routes_for_tests() -> dict[str, str | p.ModelConfig]:
+    """The model routes of the test server: ``{"*": "gemini"}``, or the JSON
+    route map in PARLANT_TEST_MODELS. ``"*"`` takes a bare provider name; any
+    other route a ``"provider:model"`` name."""
+    routes = json.loads(os.environ.get("PARLANT_TEST_MODELS", '{"*": "gemini"}'))
+    return {
+        route: value if route == "*" else p.ModelConfig(value) for route, value in routes.items()
+    }
+
+
 class SDKTest:
     STARTUP_TIMEOUT = 60
     INSTANCE_ID = "sdk-test-instance"
     SECRET_LOADER: p.SecretLoader | None = None
     # Model routes for the test server; override to run a test on another provider.
     # PARLANT_TEST_MODELS (a JSON route map) replaces the default for every test,
-    # e.g. '{"*": "anthropic", "embedding": "gemini"}'.
-    MODELS: Mapping[str, str] = json.loads(os.environ.get("PARLANT_TEST_MODELS", '{"*": "gemini"}'))
+    # e.g. '{"*": "anthropic", "embedding": "gemini:gemini-embedding-2"}'.
+    MODELS: Mapping[str, str | p.ModelConfig] = model_routes_for_tests()
     # Authentication for the test server; when set, the test client calls as
     # the admin, and a test can send a message as a customer by its token.
     AUTH: p.AuthConfig | None = None
