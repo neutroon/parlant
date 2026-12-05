@@ -835,9 +835,11 @@ async def test_that_a_foreground_turn_a_hook_ended_without_a_message_answers_wha
             return None
 
     async with harness(logger) as h:
+        # A background result's request is pending when the customer's turn begins.
+        h.release.clear()
+        await h.coordinator.request(SID)
         foreground = await h.coordinator.begin_foreground(SID)
         await foreground.observe_inputs(h.inputs)
-        await h.coordinator.request(SID)
 
         # The agent decided to send nothing (e.g. a no_reply tool a hook resolved):
         # the turn's final ready status names the hook, and no message is published.
@@ -851,6 +853,7 @@ async def test_that_a_foreground_turn_a_hook_ended_without_a_message_answers_wha
         )
 
         await h.coordinator.finish_foreground(foreground, succeeded=True)
+        h.release.set()
         await idle(h)
         assert h.delivered == []
 
@@ -927,3 +930,24 @@ async def test_that_a_queued_reply_registering_work_from_its_own_tool_still_publ
             frozenset({"customer:first", "result:from-tool"}),
         ]
         assert h.run_seen_by_job == [None]
+
+
+async def test_that_a_resolving_hook_can_queue_a_follow_up_for_later(logger: Logger) -> None:
+    from parlant.core.response_coordination import CoordinatedEventEmitter
+
+    class _StatusSink:
+        async def emit_status_event(self, trace_id: str, data: Any, metadata: Any = None) -> None:
+            return None
+
+    async with harness(logger) as h:
+        foreground = await h.coordinator.begin_foreground(SID)
+        await foreground.observe_inputs(h.inputs)
+        # The hook that ends the turn without a message queues a follow-up.
+        await h.coordinator.request(SID)
+        await CoordinatedEventEmitter(cast(Any, _StatusSink()), foreground).emit_status_event(
+            "trace",
+            {"status": "ready", "data": {"stage": "completed", "resolved_by_hook": "on_giving_up"}},
+        )
+        await h.coordinator.finish_foreground(foreground, succeeded=True)
+        await idle(h)
+        assert h.delivered == [h.inputs]

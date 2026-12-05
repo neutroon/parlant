@@ -160,11 +160,15 @@ Each entry says what changed and what it means for you, under `Added`,
 - A queued response or a customer turn that a hook ended without a message
   (see above) now answers the background results it saw, as a sent message
   does: a queued response is no longer dropped as a failed attempt, and a
-  turn no longer leaves those results for a follow-up to answer again.
+  turn no longer leaves those results for a follow-up to answer again. A
+  follow-up requested during that turn (e.g. by the hook that ended it) is
+  still sent.
 - A queued response's tool that calls `queue_response(after=...)` no longer
   cancels the response it runs in (which dropped the new work), and that
   work doesn't hold the response back: it publishes (e.g. "I've started the
   check"), the work runs outside it, and a later response answers the work.
+  Work that finishes before the response publishes replaces it, as any new
+  result does, with a response that includes the result.
 - `Agent.utter` raises `RuntimeError` naming the status when the utterance
   fails. Before, it raised `KeyError` (`'message'`).
 - An utterance that sends no message no longer always fails. When a hook

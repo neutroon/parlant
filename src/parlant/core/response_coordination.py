@@ -137,6 +137,9 @@ class ResponseRun:
         # Background work this run's own tools registered (by registration
         # sequence). It answers later, so it doesn't hold this run's publication.
         self.own_jobs: set[int] = set()
+        # The last request sequence when this run began: requests made while it
+        # runs (e.g. by the hook that ended it) are not ones it answered.
+        self.start_sequence = state.sequence
 
     async def observe_inputs(self, inputs: Inputs) -> None:
         async with self._state.lock:
@@ -378,19 +381,27 @@ class LocalResponseCoordinator:
         state = run._state
         async with state.lock:
             if state.foreground is run:
-                if succeeded and (run.visible or run.resolved_by_hook):
+                if succeeded and run.visible:
                     self._consume(state, run)
+                elif succeeded and run.resolved_by_hook:
+                    # Sending nothing answered what the turn saw when it began,
+                    # but not a request made during it, such as a follow-up the
+                    # resolving hook queued to answer later.
+                    self._consume(state, run, up_to_sequence=run.start_sequence)
                 state.foreground = None
                 state.changed.set()
                 self._discard_idle(state)
 
-    def _consume(self, state: _SessionState, run: ResponseRun) -> None:
+    def _consume(
+        self, state: _SessionState, run: ResponseRun, *, up_to_sequence: int | None = None
+    ) -> None:
         if run.snapshot_loaded:
             state.answered_inputs = run.inputs
             state.requests = {
                 seq: request
                 for seq, request in state.requests.items()
                 if not request.inputs <= run.inputs
+                or (up_to_sequence is not None and seq > up_to_sequence)
             }
 
     async def request(

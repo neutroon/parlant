@@ -583,9 +583,7 @@ class CompassEngine(Engine):
                 partial(self._refresh_state, rematch=False),
             )
 
-            # What the customer was sent, not what the steps wrote: a step's
-            # text may be a preamble that was never emitted.
-            if not any(text.strip() for text in engine_context.state.emitted_messages):
+            if not await self._utterance_sent_a_message(engine_context):
                 # Sending nothing is a valid outcome only when it was decided:
                 # a hook resolved the response (e.g. after the agent called a
                 # tool that means "send nothing now"). Otherwise it's a failure.
@@ -618,6 +616,24 @@ class CompassEngine(Engine):
             raise
         finally:
             EntityContext.clear(engine_context)
+
+    async def _utterance_sent_a_message(self, context: EngineContext) -> bool:
+        """Whether the customer was sent a message, not whether a step wrote
+        text: a step's text may be a preamble that was never emitted. A hook may
+        also send a message of its own (e.g. a replacement after BAILing
+        ``on_message_generated``), so the session's messages in this trace
+        count too."""
+        if any(text.strip() for text in context.state.emitted_messages):
+            return True
+
+        events = await self._entity_queries.session_store.list_events(
+            session_id=context.session.id,
+            trace_id=self._tracer.trace_id,
+            kinds=[EventKind.MESSAGE],
+        )
+        return any(
+            event.source not in (EventSource.CUSTOMER, EventSource.SYSTEM) for event in events
+        )
 
     def _utterance_requests_to_turn_directives(
         self,

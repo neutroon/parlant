@@ -2,7 +2,7 @@ import asyncio
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Sequence, cast
 from unittest.mock import AsyncMock
 import zipfile
 
@@ -439,8 +439,17 @@ async def _utter_with(
     engine_context: EngineContext,
     matcher: _RecordingUtterMatcher,
     responder: _RecordingUtterResponder,
+    stored_message_sources: Sequence[EventSource] = (),
 ) -> bool:
     engine = object.__new__(_UtterProbeEngine)
+
+    async def list_events(**kwargs: Any) -> list[Any]:
+        # The session's messages in this trace, e.g. one a hook sent itself.
+        return [SimpleNamespace(source=source) for source in stored_message_sources]
+
+    engine._entity_queries = cast(
+        Any, SimpleNamespace(session_store=SimpleNamespace(list_events=list_events))
+    )
     engine._tracer = engine_context.tracer
     engine._logger = engine_context.logger
     engine._matcher = cast(Any, matcher)
@@ -498,6 +507,23 @@ async def test_that_compass_utter_without_a_message_fails_when_no_hook_resolved_
 
     # A failed utterance hands nothing off.
     assert matcher.session_mode_updates == []
+
+
+async def test_that_compass_utter_succeeds_when_a_hook_sent_its_own_message() -> None:
+    # An on_message_generated hook BAILed the generated message and sent a
+    # replacement through the session emitter: the customer got a message.
+    engine_context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "Please keep me updated.")]
+    )
+
+    succeeded = await _utter_with(
+        engine_context,
+        _RecordingUtterMatcher(),
+        _RecordingUtterResponder(text="Draft.", emitted=False),
+        stored_message_sources=[EventSource.AI_AGENT],
+    )
+
+    assert succeeded is True
 
 
 async def test_that_compass_utter_fails_when_its_step_text_was_never_sent() -> None:
