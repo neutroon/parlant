@@ -49,7 +49,7 @@ class BlockingLoop(BaseLoop):
 
                 state.message.buffer.write(text)
             case ToolCallStarted() if self._holds_text_until_step_ends(state):
-                pass
+                state.message.break_held_text()
             case ToolCallStarted() if state.message.buffer is not None:
                 # Text -> tool transition within a step: emit the text so far as its own
                 # complete message before the tool status, so post-tool text isn't glued
@@ -110,7 +110,7 @@ class BlockingLoop(BaseLoop):
                 # everything the step's message holds beyond what interrupt-splits
                 # already emitted. Anchoring on `result.message.text` (not the buffer)
                 # keeps it correct even if a provider delivered text outside the deltas.
-                remaining = result.message.text[state.message.emitted_len :]
+                remaining = state.message.consume_step_text(result.message.text)
 
                 if result.needs_tools and state.message.has_custom_commit_policy():
                     state.message.buffer = None

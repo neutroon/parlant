@@ -134,7 +134,7 @@ class StreamingLoop(BaseLoop):
                 state.message.keep_tool_text_prefix(state.message.emitted_len)
                 state.message.clear_transient_output()
             case ToolCallStarted() if self._holds_text_until_step_ends(state):
-                pass
+                state.message.break_held_text()
             case ToolCallStarted() if state.message.buffer is not None:
                 state.message.suppress_tool_text()
                 state.message.clear_transient_output()
@@ -148,7 +148,7 @@ class StreamingLoop(BaseLoop):
                 # beyond what interrupt-splits already emitted. Anchoring on
                 # `result.message.text` (not the raw buffer) keeps the final segment
                 # correct even if a provider delivered tail text outside the deltas.
-                remaining = result.message.text[state.message.emitted_len :]
+                remaining = state.message.consume_step_text(result.message.text)
 
                 if state.message.handle is not None:
                     final_data = MessageEventData(

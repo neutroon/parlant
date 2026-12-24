@@ -1744,6 +1744,40 @@ class _TextBesideToolThenMessageReact(_ToolThenMessageReact):
             yield event
 
 
+async def test_that_held_text_around_a_tool_call_stays_on_separate_lines() -> None:
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "hi")])
+    context.state = ResponseState()
+    loop = _make_blocking_loop()
+    state = _LoopState(
+        preamble=_ToolPreambleState(PreambleConfiguration(text_beside_tools=lambda names: True))
+    )
+    call = ToolCallPart(id="call-1", name="react")
+    result = StepResult(
+        message=Message(
+            role=Role.ASSISTANT, parts=[TextPart(text="We open at nine.Anything else?"), call]
+        ),
+        finish_reason=FinishReason.TOOL_CALLS,
+        usage=Usage(),
+    )
+    for event in [
+        TextDelta(text="We open at nine."),
+        ToolCallStarted(id=call.id, name=call.name),
+        TextDelta(text="Anything else?"),
+        StepCompleted(result=result),
+    ]:
+        await loop._surface_message_event(context, state, event)
+    await loop._commit_react_event(
+        state, StepCompleted(result=result), cast(Any, loop._model_router).react
+    )
+
+    emitter = cast(EventBuffer, context.session_event_emitter)
+    messages = [e for e in emitter.events if e.kind == EventKind.MESSAGE]
+    assert [cast(dict[str, Any], e.data)["message"] for e in messages] == [
+        "We open at nine.\nAnything else?"
+    ]
+    assert state.history[-1].text == "We open at nine.Anything else?"
+
+
 @pytest.mark.parametrize("approved", [True, False])
 async def test_that_held_text_is_delivered_only_once_the_steps_tools_are_approved(
     approved: bool,

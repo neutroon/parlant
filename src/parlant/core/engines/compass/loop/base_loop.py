@@ -289,6 +289,8 @@ class _MessageEmissionState:
     # authoritative loop.message telemetry event (Dashboard correlation).
     output_ref: str | None = None
     assistant_replay: JSONSerializable | None = None
+    # Where tool calls interrupted this step's held text (offsets into it).
+    held_text_breaks: list[int] = field(default_factory=list)
 
     def capture_replay(self, react: ReactGenerator, message: Message) -> None:
         # Optional for older/custom generators; provider formats stay outside
@@ -339,8 +341,23 @@ class _MessageEmissionState:
         self.output_ref = None
         self.assistant_replay = None
 
+    def break_held_text(self) -> None:
+        if self.buffer is not None:
+            self.held_text_breaks.append(len(self.buffer.getvalue()))
+
+    def consume_step_text(self, text: str) -> str:
+        """The step's text that was not emitted yet, with what was written before and after a
+        tool call kept on separate lines."""
+        offsets = [self.emitted_len, *self.held_text_breaks, len(text)]
+        self.held_text_breaks = []
+        if len(offsets) == 2:
+            return text[self.emitted_len :]
+        segments = (text[start:end].strip() for start, end in zip(offsets, offsets[1:]))
+        return "\n".join(segment for segment in segments if segment)
+
     def reset_step_output(self) -> None:
         self.clear_transient_output()
+        self.held_text_breaks = []
         self.emitted_len = 0
 
     def suppress_tool_text(self) -> None:
