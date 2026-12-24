@@ -46,7 +46,7 @@ from parlant.core.nlp.react import (
     Usage,
 )
 from parlant.core.sessions import EventKind, EventSource
-from parlant.core.tools import Tool, ToolId, ToolOverlap
+from parlant.core.tools import Tool, ToolId, ToolOverlap, ToolResult
 from parlant.core.nlp.tokenization import ZeroEstimatingTokenizer
 from parlant.core.tracer import LocalTracer
 from parlant.core.cost_control import NullCostControlPolicy
@@ -724,6 +724,64 @@ async def test_that_a_cancellation_during_a_rejected_tool_step_is_raised_instead
     assert not [e for e in emitter.events if e.kind == EventKind.MESSAGE]
 
 
+class _StubToolRunner:
+    async def run_tool(self, context: Any, tool_id: ToolId, args: dict[str, Any]) -> ToolResult:
+        return ToolResult(data={"ok": True})
+
+
+class _TextBesideToolThenMessageReact(_ToolThenMessageReact):
+    """Writes text in the same step as its first tool call."""
+
+    async def stream_step(self, **kwargs: Any) -> Any:
+        async for event in super().stream_step(**kwargs):
+            if isinstance(event, ToolCallStarted):
+                yield TextDelta(text="Saved. We open at nine.")
+            elif isinstance(event, StepCompleted) and event.result.needs_tools:
+                message = event.result.message
+                message.parts = [TextPart(text="Saved. We open at nine."), *message.parts]
+            yield event
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_that_held_text_is_delivered_only_once_the_steps_tools_are_approved(
+    approved: bool,
+) -> None:
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "hi")])
+    context.state = ResponseState()
+    _offer_tool(context, "lookup_account")
+    emitter = cast(EventBuffer, context.session_event_emitter)
+
+    def texts() -> list[str]:
+        return [
+            cast(dict[str, Any], e.data)["message"]
+            for e in emitter.events
+            if e.kind == EventKind.MESSAGE
+        ]
+
+    async def review(ctx: Any, payload: Any, exc: Any) -> CompassHookResult:
+        assert texts() == []  # a rejected step runs again, so nothing of it may be out yet
+        payload.note = "There is nothing to save."
+        return CompassHookResult.RESOLVE if approved else CompassHookResult.BAIL
+
+    context.dependencies.hooks.on_reviewing_tool_calls.append(review)
+
+    loop = _make_streaming_loop()
+    cast(_ModelRouterStub, loop._model_router).react = _TextBesideToolThenMessageReact()
+    loop._tool_runner = cast(Any, _StubToolRunner())
+
+    await loop.run(
+        LoopJob(
+            context=context,
+            system_instructions="SYSTEM",
+            preamble_config=PreambleConfiguration(text_beside_tools=lambda names: True),
+        )
+    )
+
+    sent = texts()
+    assert sent[:-1] == (["Saved. We open at nine."] if approved else [])
+    assert sent[-1] != "Saved. We open at nine."
+
+
 class _EventRecordingTracer(LocalTracer):
     def __init__(self) -> None:
         super().__init__()
@@ -1074,8 +1132,6 @@ class _PreambleThenNoReplyReact(_ModelResolvingStubReact):
 
 class _OkToolRunner:
     async def run_tool(self, context: Any, tool_id: ToolId, args: dict[str, Any]) -> Any:
-        from parlant.core.tools import ToolResult
-
         return ToolResult(data={"ok": True})
 
 

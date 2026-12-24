@@ -1760,7 +1760,10 @@ class BaseLoop(Loop):
                     # transition finalizes the preamble as its own bubble first, so the
                     # tool status follows the message (no flicker), and post-tool text
                     # starts a fresh message instead of gluing onto the preamble.
-                    await self._surface_message_event(job.context, state, event)
+                    # Held text of a step that called tools waits for their approval
+                    # (_process_tool_event): a rejected step runs again.
+                    if not self._surfaces_text_after_tool_review(state, event):
+                        await self._surface_message_event(job.context, state, event)
                     committed = await self._process_tool_event(
                         job,
                         state,
@@ -1950,6 +1953,15 @@ class BaseLoop(Loop):
     def _holds_text_until_step_ends(self, state: _LoopState) -> bool:
         return state.preamble.configuration.holds_text_until_step_ends()
 
+    def _surfaces_text_after_tool_review(self, state: _LoopState, event: StreamEvent) -> bool:
+        """Whether this event completes a step whose held text waits for its tool calls to be
+        approved. Text of a rejected step would otherwise stay beside the retry's own."""
+        return (
+            isinstance(event, StepCompleted)
+            and event.result.needs_tools
+            and self._holds_text_until_step_ends(state)
+        )
+
     def _should_trim_tool_preamble_text(self, state: _LoopState) -> bool:
         return state.preamble.configuration.trims_preamble_text()
 
@@ -2112,11 +2124,16 @@ class BaseLoop(Loop):
         tokenizer: EstimatingTokenizer,
         phases: _StepPhaseTracer | None = None,
     ) -> bool:
+        async def commit_step(state: _LoopState, event: StreamEvent) -> None:
+            if self._surfaces_text_after_tool_review(state, event):
+                await self._surface_message_event(job.context, state, event)
+            await self._commit_react_event(state, event, react, phases)
+
         return await self._tool_step_controller.process(
             job.context,
             state,
             event,
-            lambda s, e: self._commit_react_event(s, e, react, phases),
+            commit_step,
             react,
             tokenizer,
             refresh_step_instructions=lambda: self._update_step_instructions(job, state),

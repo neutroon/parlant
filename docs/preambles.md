@@ -167,7 +167,8 @@ preamble_config=p.PreambleConfiguration(
 )
 ```
 
-Parlant then holds a step's text until the step ends, and delivers or drops it whole. Dropped
+Parlant then holds a step's text until the step ends and its tool calls are approved, and
+delivers or drops it whole. Text of a step whose calls a review rejected is dropped too. Dropped
 text is not kept in the history, so the model writes its answer in a later step. Streaming
 agents deliver such an answer complete rather than word by word.
 

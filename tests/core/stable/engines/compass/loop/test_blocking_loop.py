@@ -1731,6 +1731,59 @@ async def test_that_bail_with_give_up_on_reviewing_tool_calls_forces_a_final_mes
     assert [e for e in emitter.events if e.kind == EventKind.MESSAGE]
 
 
+class _TextBesideToolThenMessageReact(_ToolThenMessageReact):
+    """Writes text in the same step as its first tool call."""
+
+    async def stream_step(self, **kwargs: Any) -> Any:
+        async for event in super().stream_step(**kwargs):
+            if isinstance(event, ToolCallStarted):
+                yield TextDelta(text="Saved. We open at nine.")
+            elif isinstance(event, StepCompleted) and event.result.needs_tools:
+                message = event.result.message
+                message.parts = [TextPart(text="Saved. We open at nine."), *message.parts]
+            yield event
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_that_held_text_is_delivered_only_once_the_steps_tools_are_approved(
+    approved: bool,
+) -> None:
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "hi")])
+    context.state = ResponseState()
+    _offer_tool(context, _tool("lookup_account", consequential=False))
+    emitter = cast(EventBuffer, context.session_event_emitter)
+
+    def texts() -> list[str]:
+        return [
+            cast(dict[str, Any], e.data)["message"]
+            for e in emitter.events
+            if e.kind == EventKind.MESSAGE
+        ]
+
+    async def review(ctx: Any, payload: Any, exc: Any) -> CompassHookResult:
+        assert texts() == []  # a rejected step runs again, so nothing of it may be out yet
+        payload.note = "There is nothing to save."
+        return CompassHookResult.RESOLVE if approved else CompassHookResult.BAIL
+
+    context.dependencies.hooks.on_reviewing_tool_calls.append(review)
+
+    loop = _make_blocking_loop()
+    cast(_ModelRouterStub, loop._model_router).react = _TextBesideToolThenMessageReact()
+    loop._tool_runner = cast(Any, _StubToolRunner())
+
+    await loop.run(
+        LoopJob(
+            context=context,
+            system_instructions="SYSTEM",
+            preamble_config=PreambleConfiguration(text_beside_tools=lambda names: True),
+        )
+    )
+
+    sent = texts()
+    assert sent[:-1] == (["Saved. We open at nine."] if approved else [])
+    assert sent[-1] != "Saved. We open at nine."
+
+
 # --- Agent-side moderation gate ---------------------------------------------------
 
 
