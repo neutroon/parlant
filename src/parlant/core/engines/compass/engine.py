@@ -726,11 +726,17 @@ class CompassEngine(Engine):
 
         for event in history:
             if self._is_compaction_event(event):
-                events.clear()
+                # An event that arrived while the summary was being written precedes its
+                # marker but is not in it. A marker from before this was recorded covers
+                # everything ahead of it.
+                covered = metadata_utils.internal_value(event.metadata, ("covered_offset",))
+                events = (
+                    [e for e in events if e.offset > covered] if isinstance(covered, int) else []
+                )
                 state.session_summary = self._compaction_event_summary(event)
                 self._logger.debug(
                     f"Loaded compaction marker for session {context.session_id}; "
-                    "discarding earlier interaction events."
+                    "discarding the interaction events it summarizes."
                 )
                 continue
 
@@ -919,6 +925,7 @@ class CompassEngine(Engine):
                 return
 
             await self._refresh_interaction_history(context)
+            covered_offset = max((e.offset for e in context.interaction.events), default=-1)
 
             # Measure over the refreshed history — the exact content being compacted.
             tokens_before = await self._compacter.estimate_session_token_count(context)
@@ -955,7 +962,11 @@ class CompassEngine(Engine):
                         "display_name": "System",
                     },
                 ),
-                metadata=metadata_utils.set_internal_value({}, ("source",), "compacter"),
+                metadata=metadata_utils.set_internal_value(
+                    metadata_utils.set_internal_value({}, ("source",), "compacter"),
+                    ("covered_offset",),
+                    covered_offset,
+                ),
                 source=EventSource.SYSTEM,
             )
         except Exception as exc:

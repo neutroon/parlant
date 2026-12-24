@@ -1038,6 +1038,79 @@ async def test_that_compaction_success_and_failure_emit_events() -> None:
     assert failed[0]["error_type"] == "RuntimeError"
 
 
+@pytest.mark.parametrize("covered_offset", [1, None])
+async def test_that_a_message_arriving_during_compaction_is_kept(
+    covered_offset: int | None,
+) -> None:
+    context = create_engine_context(
+        conversation=[(EventSource.CUSTOMER, "hi"), (EventSource.AI_AGENT, "hello")]
+    )
+    context.state = ResponseState()
+    during = create_event_message(2, EventSource.HUMAN_AGENT, "it ships on Friday")
+
+    class _FakeCompacter:
+        async def needs_compaction(self, _: Any) -> bool:
+            return True
+
+        async def estimate_session_token_count(self, _: Any) -> int:
+            return 1234
+
+        async def compact(self, _: Any) -> Any:
+            return CompactionResult(
+                summary="A concise summary.",
+                generation_info=GenerationInfo(
+                    schema_name="CompactionSchema",
+                    model="fake-model",
+                    duration=0.1,
+                    usage=UsageInfo(input_tokens=10, output_tokens=5),
+                ),
+            )
+
+    history = list(context.interaction.events)
+
+    class _Queries:
+        async def find_events(self, _: SessionId) -> list[Event]:
+            return history
+
+    engine = object.__new__(CompassEngine)
+    engine._compacter = cast(Any, _FakeCompacter())
+    engine._entity_queries = cast(Any, _Queries())
+    engine._logger = context.logger
+    engine._tracer = _ActivityRecordingTracer()
+    engine._compass_tracer = CompassTracer(engine._tracer)
+
+    await engine._compact_if_needed(context)
+
+    marker = next(
+        e
+        for e in cast(EventBuffer, context.session_event_emitter).events
+        if e.kind == EventKind.MESSAGE
+    )
+    assert metadata_utils.internal_value(marker.metadata, ("covered_offset",)) == 1
+    metadata = (
+        dict(marker.metadata or {})
+        if covered_offset is not None
+        else metadata_utils.set_internal_value({}, ("source",), "compacter")
+    )
+    later = create_event_message(4, EventSource.CUSTOMER, "thanks")
+    # The marker is stored once the summary is written, after what arrived meanwhile.
+    history += [
+        during,
+        replace(
+            create_event_message(3, EventSource.SYSTEM, "A concise summary."), metadata=metadata
+        ),
+        later,
+    ]
+
+    interaction = await engine._load_interaction_state(
+        context.info, context.state, context.session_metadata
+    )
+
+    # A marker from before the offset was recorded still covers everything ahead of it.
+    assert list(interaction.events) == ([during, later] if covered_offset is not None else [later])
+    assert context.state.session_summary == "A concise summary."
+
+
 async def test_that_a_committed_turn_flushes_staged_rule_decisions_as_events() -> None:
     tracer = _ActivityRecordingTracer()
     entity_queries = _FakeEntityQueries()
