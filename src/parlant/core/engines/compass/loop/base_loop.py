@@ -1939,6 +1939,17 @@ class BaseLoop(Loop):
     def _tool_preamble_is_allowed(self, state: _LoopState) -> bool:
         return state.preamble.configuration.allows_emission(self._tool_preamble_decision(state))
 
+    def _tool_text_is_allowed(self, state: _LoopState, result: StepResult) -> bool:
+        """Whether the text of a completed step that called tools may be shown."""
+        return self._tool_preamble_is_allowed(
+            state
+        ) and state.preamble.configuration.allows_text_beside(
+            {call.name for call in result.tool_calls}
+        )
+
+    def _holds_text_until_step_ends(self, state: _LoopState) -> bool:
+        return state.preamble.configuration.holds_text_until_step_ends()
+
     def _should_trim_tool_preamble_text(self, state: _LoopState) -> bool:
         return state.preamble.configuration.trims_preamble_text()
 

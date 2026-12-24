@@ -48,6 +48,8 @@ class BlockingLoop(BaseLoop):
                     state.message.buffer = StringIO()
 
                 state.message.buffer.write(text)
+            case ToolCallStarted() if self._holds_text_until_step_ends(state):
+                pass
             case ToolCallStarted() if state.message.buffer is not None:
                 # Text -> tool transition within a step: emit the text so far as its own
                 # complete message before the tool status, so post-tool text isn't glued
@@ -115,7 +117,7 @@ class BlockingLoop(BaseLoop):
                     state.message.emitted_len = 0
                     return
 
-                if result.needs_tools and not self._tool_preamble_is_allowed(state):
+                if result.needs_tools and not self._tool_text_is_allowed(state, result):
                     state.message.suppress_tool_text()
                     state.message.buffer = None
                     state.message.emitted_len = 0

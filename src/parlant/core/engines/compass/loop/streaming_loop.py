@@ -36,12 +36,15 @@ class StreamingLoop(BaseLoop):
         match event:
             case TextDelta(text=text):
                 if state.message.handle is None:  # First message chunk
-                    # Buffer without emitting when either a tool preamble isn't
-                    # allowed, or STRICT composition requires reviewing the whole
-                    # message before any of it is shown.
-                    if not self._tool_preamble_is_allowed(
-                        state
-                    ) or self._should_buffer_message_for_review(context):
+                    # Buffer without emitting when a tool preamble isn't allowed, or
+                    # depends on the tools the step goes on to call, or when STRICT
+                    # composition requires reviewing the whole message before any of
+                    # it is shown.
+                    if (
+                        not self._tool_preamble_is_allowed(state)
+                        or self._holds_text_until_step_ends(state)
+                        or self._should_buffer_message_for_review(context)
+                    ):
                         if state.message.buffer is None:
                             state.message.buffer = StringIO()
                             state.message.chunks = []
@@ -130,6 +133,8 @@ class StreamingLoop(BaseLoop):
                 state.message.emitted_len += len(preamble)
                 state.message.keep_tool_text_prefix(state.message.emitted_len)
                 state.message.clear_transient_output()
+            case ToolCallStarted() if self._holds_text_until_step_ends(state):
+                pass
             case ToolCallStarted() if state.message.buffer is not None:
                 state.message.suppress_tool_text()
                 state.message.clear_transient_output()
@@ -170,7 +175,7 @@ class StreamingLoop(BaseLoop):
                 elif result.needs_tools and state.message.has_custom_commit_policy():
                     state.message.clear_transient_output()
                     state.message.emitted_len = 0
-                elif result.needs_tools and not self._tool_preamble_is_allowed(state):
+                elif result.needs_tools and not self._tool_text_is_allowed(state, result):
                     state.message.suppress_tool_text()
                     state.message.clear_transient_output()
                     state.message.emitted_len = 0

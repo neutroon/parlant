@@ -152,6 +152,25 @@ The emission policy controls runtime handling independently of the note:
   interval, with one-sentence trimming.
 - `SUPPRESS` never delivers pre-tool text.
 
+### Decide by the tools a step called
+
+Some tools need nothing more said: a reaction or a quote mark goes with an answer the model
+wrote in the same step. Beside other tools, the text is only a working note and the answer
+comes after the result. `text_beside_tools` receives the names of all the tools the step
+called and returns whether its text is a message for the user:
+
+```python
+FINISHING_TOOLS = {"add_reaction"}
+
+preamble_config=p.PreambleConfiguration(
+    text_beside_tools=lambda tool_names: set(tool_names) <= FINISHING_TOOLS,
+)
+```
+
+Parlant then holds a step's text until the step ends, and delivers or drops it whole. Dropped
+text is not kept in the history, so the model writes its answer in a later step. Streaming
+agents deliver such an answer complete rather than word by word.
+
 ### Set a deployment-wide policy
 
 `PreambleConfigurationProvider` is the runtime source of per-agent settings.

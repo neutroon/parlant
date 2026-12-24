@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing_extensions import Self
@@ -70,6 +70,15 @@ interval in seconds.
 """
 
 
+TextBesideTools = Callable[[Collection[str]], bool]
+"""Decides whether text written in the same step as tool calls is a message for the user.
+
+The argument is the names of every tool the step called. Return ``True`` when the text is
+the answer (say, beside a tool that only adds a reaction to it) and ``False`` when it is
+the model's working text (beside a lookup whose result the answer still needs).
+"""
+
+
 @dataclass(frozen=True)
 class PreambleConfiguration:
     """Controls Compass preamble prompt guidance and runtime emission behavior.
@@ -96,6 +105,13 @@ class PreambleConfiguration:
 
     emission_policy: PreambleEmissionPolicy = PreambleEmissionPolicy.PASSTHROUGH
     """Runtime policy for model text that appears immediately before a tool call."""
+
+    text_beside_tools: TextBesideTools | None = None
+    """Optional check of the tools a step called, on top of ``emission_policy``.
+
+    When set, a step's text is held until the step ends, since only then are all its tools
+    known, and is delivered or dropped as a whole. Dropped text is not kept in the history.
+    """
 
     @classmethod
     def default(cls) -> Self:
@@ -162,6 +178,16 @@ class PreambleConfiguration:
                 )
             case PreambleEmissionPolicy.SUPPRESS:
                 return False
+
+    def allows_text_beside(self, tool_names: Collection[str]) -> bool:
+        """Return whether text of a step that called these tools may be shown."""
+
+        return self.text_beside_tools is None or self.text_beside_tools(tool_names)
+
+    def holds_text_until_step_ends(self) -> bool:
+        """Return whether a step's text waits until all the step's tool calls are known."""
+
+        return self.text_beside_tools is not None
 
     def trims_preamble_text(self) -> bool:
         """Return whether emitted pre-tool text should be trimmed to one sentence."""

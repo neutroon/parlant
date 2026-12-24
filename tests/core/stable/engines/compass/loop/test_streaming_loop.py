@@ -401,6 +401,55 @@ async def test_that_discourage_preamble_configuration_suppresses_pre_tool_text()
     assert message_events == []
 
 
+@pytest.mark.parametrize(
+    "tools, delivered",
+    [
+        (["react"], True),
+        (["react", "no_reply"], False),
+        (["search_flights"], False),
+    ],
+)
+async def test_that_text_beside_tools_is_delivered_or_dropped_by_the_tools_the_step_called(
+    tools: list[str], delivered: bool
+) -> None:
+    context = create_engine_context(conversation=[(EventSource.CUSTOMER, "hi")])
+    context.state = ResponseState()
+    loop = _make_streaming_loop()
+    configuration = PreambleConfiguration(text_beside_tools=lambda names: set(names) <= {"react"})
+    state = _LoopState(preamble=_ToolPreambleState(configuration))
+
+    calls = [ToolCallPart(id=f"call-{i}", name=name) for i, name in enumerate(tools)]
+    result = StepResult(
+        message=Message(role=Role.ASSISTANT, parts=[TextPart(text="We open at nine."), *calls]),
+        finish_reason=FinishReason.TOOL_CALLS,
+        usage=Usage(),
+    )
+    emitter = cast(EventBuffer, context.session_event_emitter)
+
+    def texts() -> list[str]:
+        return [
+            cast(dict[str, Any], e.data)["message"]
+            for e in emitter.events
+            if e.kind == EventKind.MESSAGE
+        ]
+
+    for event in [
+        TextDelta(text="We open "),
+        TextDelta(text="at nine."),
+        *(ToolCallStarted(id=call.id, name=call.name) for call in calls),
+    ]:
+        await loop._surface_message_event(context, state, event)
+    assert texts() == []  # held: the step may still call another tool
+
+    completed = StepCompleted(result=result)
+    await loop._surface_message_event(context, state, completed)
+    await loop._commit_react_event(state, completed, cast(Any, loop._model_router).react)
+
+    assert texts() == (["We open at nine."] if delivered else [])
+    assert state.history[-1].text == ("We open at nine." if delivered else "")
+    assert state.history[-1].tool_calls == calls
+
+
 async def test_that_subsequent_streamed_tool_preambles_are_suppressed_and_not_committed() -> None:
     context = create_engine_context(conversation=[(EventSource.CUSTOMER, "hi")])
     context.state = ResponseState()
