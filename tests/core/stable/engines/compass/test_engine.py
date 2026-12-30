@@ -28,6 +28,7 @@ from parlant.core.engines.compass.context import (
     ResponseState,
 )
 from parlant.core.engines.compass.optimization_policy import CompassOptimizationPolicy
+from parlant.core.engines.engine_context import Interaction
 from parlant.core.engines.session_metadata_workspace import SessionMetadataWorkspace
 from parlant.core.engines.compass.hooks import CompassHooks, CompassHookResult
 from parlant.core.engines.rule_evaluation import RuleEvaluation
@@ -39,7 +40,7 @@ from parlant.core.engines.types import (
 from parlant.core.loggers import StdoutLogger
 from parlant.core.meter import Meter
 from parlant.core import metadata as metadata_utils
-from parlant.core.sessions import Event, EventKind, EventSource, SessionId
+from parlant.core.sessions import Event, EventKind, EventSource, SessionId, SessionStatus
 from parlant.core.tracer import LocalTracer
 from parlant.core.cost_control import NullCostControlPolicy
 from parlant.core.usage_reporter import UsageReporter
@@ -136,49 +137,158 @@ class _FakeHooks:
         return True
 
 
+def _history(*steps: tuple[EventSource | EventKind | SessionStatus, str]) -> list[Event]:
+    """A session's events in order, each in the trace it names: a message from a
+    source, a tool event, or a status."""
+    events: list[Event] = []
+
+    for offset, (step, trace_id) in enumerate(steps):
+        source = step if isinstance(step, EventSource) else EventSource.AI_AGENT
+        event = replace(create_event_message(offset, source, "text"), trace_id=trace_id)
+        if step == EventKind.TOOL:
+            event = replace(event, kind=EventKind.TOOL, data={"tool_calls": []})
+        elif not isinstance(step, EventSource):
+            event = replace(event, kind=EventKind.STATUS, data={"status": cast(str, step)})
+        events.append(event)
+
+    return events
+
+
+_CUSTOMER = EventSource.CUSTOMER
+
+
 @pytest.mark.parametrize(
-    ("conversation", "expected"),
+    ("events", "expected"),
     [
-        ([(EventSource.CUSTOMER, "first")], 0),
-        (
-            [
-                (EventSource.CUSTOMER, "first"),
-                (EventSource.CUSTOMER, "second"),
-            ],
+        pytest.param(_history((_CUSTOMER, "1")), 0, id="first message"),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                ("acknowledged", "1"),
+                (_CUSTOMER, "2"),
+                ("cancelled", "1"),
+                ("ready", "1"),
+            ),
             1,
+            id="second message cancelled the first one's turn",
         ),
-        (
-            [
-                (EventSource.CUSTOMER, "first"),
-                (EventSource.CUSTOMER, "second"),
-                (EventSource.CUSTOMER, "third"),
-            ],
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                (_CUSTOMER, "2"),
+                ("cancelled", "1"),
+                ("ready", "1"),
+                (_CUSTOMER, "3"),
+                ("cancelled", "2"),
+                ("ready", "2"),
+            ),
             2,
+            id="third message in a burst",
         ),
-        (
-            [
-                (EventSource.CUSTOMER, "first"),
-                (EventSource.AI_AGENT, "reply"),
-                (EventSource.CUSTOMER, "new first"),
-            ],
-            0,
-        ),
-        (
-            [
-                (EventSource.CUSTOMER, "first"),
-                (EventSource.HUMAN_AGENT_ON_BEHALF_OF_AI_AGENT, "reply"),
-                (EventSource.CUSTOMER, "new first"),
-                (EventSource.CUSTOMER, "new second"),
-            ],
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                (EventKind.TOOL, "1"),
+                (_CUSTOMER, "2"),
+                ("cancelled", "1"),
+                ("ready", "1"),
+            ),
             1,
+            id="turn cancelled after its tool ran",
+        ),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                (EventSource.AI_AGENT, "1"),
+                ("ready", "1"),
+                (_CUSTOMER, "2"),
+            ),
+            0,
+            id="agent replied",
+        ),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                (_CUSTOMER, "2"),
+                ("cancelled", "1"),
+                ("ready", "1"),
+                (EventSource.HUMAN_AGENT_ON_BEHALF_OF_AI_AGENT, "staff"),
+                (_CUSTOMER, "3"),
+                ("cancelled", "2"),
+                ("ready", "2"),
+                (_CUSTOMER, "4"),
+                ("cancelled", "3"),
+                ("ready", "3"),
+            ),
+            1,
+            id="burst after a staff reply",
+        ),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                (EventKind.TOOL, "1"),
+                ("ready", "1"),
+                (_CUSTOMER, "2"),
+            ),
+            0,
+            id="turn ended with no message",
+        ),
+        pytest.param(
+            _history((_CUSTOMER, "1"), (_CUSTOMER, "2"), ("ready", "1")),
+            0,
+            id="turn ended with no message as the next one arrived",
+        ),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                ("ready", "1"),
+                (_CUSTOMER, "2"),
+                (_CUSTOMER, "3"),
+                ("cancelled", "2"),
+                ("ready", "2"),
+            ),
+            1,
+            id="burst after a turn that ended with no message",
+        ),
+        pytest.param(
+            _history((_CUSTOMER, "1"), ("error", "1"), (_CUSTOMER, "2")),
+            0,
+            id="turn failed",
+        ),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                ("cancelled", "1"),
+                ("ready", "1"),
+                (_CUSTOMER, "2"),
+            ),
+            0,
+            id="turn stopped before the next message",
+        ),
+        pytest.param(
+            _history(
+                (_CUSTOMER, "1"),
+                ("ready", "1"),
+                (_CUSTOMER, "2"),
+                ("cancelled", "queued response"),
+                ("ready", "queued response"),
+            ),
+            0,
+            id="message cancelled a queued response, not a turn",
+        ),
+        pytest.param(
+            _history((_CUSTOMER, "1"), (_CUSTOMER, "2"), (_CUSTOMER, "3")),
+            0,
+            id="earlier messages received in manual mode",
         ),
     ],
 )
-def test_that_customer_message_run_index_resets_after_an_agent_reply(
-    conversation: list[tuple[EventSource, str]],
+def test_that_customer_message_run_index_counts_only_turns_the_next_message_cancelled(
+    events: list[Event],
     expected: int,
 ) -> None:
-    context = create_engine_context(conversation=conversation)
+    context = create_engine_context(conversation=[])
+    context.interaction = Interaction(events=events)
     engine = object.__new__(CompassEngine)
 
     assert engine._customer_message_run_index(context) == expected
@@ -198,11 +308,13 @@ async def test_that_process_delay_sleeps_only_for_positive_delays(
             self.calls.append(k)
             return delay_ms
 
-    context = create_engine_context(
-        conversation=[
-            (EventSource.CUSTOMER, "first"),
-            (EventSource.CUSTOMER, "second"),
-        ]
+    context = create_engine_context(conversation=[])
+    context.interaction = Interaction(
+        events=_history(
+            (EventSource.CUSTOMER, "1"),
+            (EventSource.CUSTOMER, "2"),
+            ("cancelled", "1"),
+        )
     )
     policy = _ProcessDelayPolicy()
     context.dependencies = CompassDependencies(
@@ -599,6 +711,45 @@ async def test_process_cancellation_during_preparation_emits_cancelled_and_ready
         "cancelled",
         "ready",
     ]
+
+
+async def test_that_a_turn_cancelled_while_waiting_to_process_says_so_in_its_message_trace() -> (
+    None
+):
+    # The next message reads this status to tell that it belongs to a burst.
+    waiting = asyncio.Event()
+
+    class _WaitingPolicy(CompassOptimizationPolicy):
+        def get_process_delay(self, k: int) -> int:
+            waiting.set()
+            return 60_000
+
+    tracer = LocalTracer()
+    entity_queries = _FakeEntityQueries()
+    event_emitter = EventBuffer(entity_queries.agent)
+    engine = _make_process_engine(tracer, entity_queries)
+    engine._dependencies = CompassDependencies(_WaitingPolicy())
+
+    with tracer.span("request"):
+        message_trace_id = tracer.trace_id
+        task = asyncio.create_task(
+            engine.process(
+                Context(session_id=entity_queries.session.id, agent_id=entity_queries.agent.id),
+                event_emitter,
+            )
+        )
+
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert [
+        (cast(dict[str, Any], event.data)["status"], event.trace_id)
+        for event in event_emitter.events
+        if event.kind == EventKind.STATUS
+    ] == [("cancelled", message_trace_id), ("ready", message_trace_id)]
 
 
 async def test_process_context_loading_failure_creates_a_diagnostic_report(

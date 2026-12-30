@@ -15,6 +15,15 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ### Fixed
 
+- A customer message no longer waits 1 to 3 seconds before it is processed
+  just because the agent sent no message since the one before it. The wait is
+  meant for a burst, where each message cancels the run of the one before it.
+  It counted every customer message since the agent's latest one, so it also
+  applied after a run that ended with no message by a hook's decision, after a
+  failed run, and after messages received in manual mode, even hours later.
+  Now only messages whose run was cancelled by the message after them count.
+  The `k` passed to `CompassOptimizationPolicy.get_process_delay` follows the
+  same rule; the default delays are unchanged.
 - `Server(host="::")`, or any other IPv6 address, no longer breaks the
   server's own readiness check. The check built its URL without brackets
   around the address (`http://:::8800/healthz`), which raised

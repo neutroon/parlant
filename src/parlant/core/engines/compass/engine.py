@@ -483,17 +483,44 @@ class CompassEngine(Engine):
             await asyncio.sleep(delay_ms / 1_000)
 
     def _customer_message_run_index(self, context: EngineContext) -> int:
-        customer_message_count = 0
+        """Count the customer messages right before the latest one that belong to
+        the same burst: each had its turn cancelled by the message after it.
 
-        for event in reversed(context.interaction.events):
+        A missing reply alone doesn't make a burst. A turn may end without a
+        message (a hook resolved it or bailed out, or it failed), and a message
+        received in manual mode gets no turn. A cancelled turn records a
+        ``cancelled`` status in its message's trace, unless it was cancelled
+        before its context was loaded, when it hadn't started any costly work.
+        """
+        events = context.interaction.events
+        cancelled_at = {
+            event.trace_id: event.offset
+            for event in events
+            if event.kind == EventKind.STATUS
+            and cast(StatusEventData, event.data).get("status") == "cancelled"
+        }
+
+        index = 0
+        next_message: Event | None = None
+
+        for event in reversed(events):
             if event.kind != EventKind.MESSAGE:
                 continue
-            if event.source == EventSource.CUSTOMER:
-                customer_message_count += 1
-            elif event.is_from_server():
+            if event.is_from_server():
                 break
+            if event.source != EventSource.CUSTOMER:
+                continue
 
-        return max(customer_message_count - 1, 0)
+            if next_message is not None:
+                # A turn cancelled ahead of the next message was stopped by
+                # something else (e.g. a request to stop it), so it was over.
+                if cancelled_at.get(event.trace_id, -1) < next_message.offset:
+                    break
+                index += 1
+
+            next_message = event
+
+        return index
 
     @override
     async def utter(

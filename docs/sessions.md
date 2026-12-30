@@ -597,9 +597,10 @@ replaced with a run that sees the newest interaction history. Some customers
 habitually send several short messages in a row. Starting expensive matching
 and model work for every partial message would be wasteful.
 
-Parlant therefore waits a moment before it processes the later messages in an
-uninterrupted burst. It gives each customer message a zero-based index, `k`,
-counting consecutive customer messages since the latest agent message:
+Parlant therefore waits a moment before it processes the later messages in a
+burst. A message belongs to a burst when it cancelled the run of the message
+before it. Each customer message gets a zero-based index, `k`: how many
+messages in a row right before it had their run cancelled this way.
 
 | `k` | Default delay |
 |---:|---:|
@@ -607,10 +608,12 @@ counting consecutive customer messages since the latest agent message:
 | `1` | 1,000 ms |
 | `2` or greater | 3,000 ms |
 
-An agent reply resets the count, so the next customer message is `k=0` again.
-Status, tool, and other non-message events do not break the burst. Sessions
-in manual mode are never delayed, because Parlant does not process them
-automatically.
+An agent reply, or one written by your team, resets the count, so the next
+customer message is `k=0` again. So does a run that ended with no message: for
+example, a hook decided to send nothing, or the run failed. A run cancelled
+after it called a tool still counts as part of the burst. Sessions in manual
+mode are never delayed, because Parlant does not process them automatically,
+and messages received in manual mode don't delay the first one after it.
 
 Override `p.CompassOptimizationPolicy.get_process_delay` to tune or disable
 the delay, then bind the policy through `configure_container`:

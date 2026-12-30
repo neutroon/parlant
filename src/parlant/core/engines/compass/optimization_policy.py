@@ -29,9 +29,11 @@ class CompassOptimizationPolicy:
         messages in succession, delaying later messages in that burst gives
         them time to finish and avoids repeatedly starting costly work.
 
-        ``k`` is the zero-based index of the current customer message since the
-        agent's latest message reply. Returning ``0`` starts immediately; the
-        caller must not issue an ``asyncio.sleep`` call in that case.
+        ``k`` is the zero-based index of the current customer message in its
+        burst: how many messages right before it had their run cancelled by the
+        message after them. It is ``0`` once a run ended, even if the agent sent
+        no message. Returning ``0`` starts immediately; the caller must not
+        issue an ``asyncio.sleep`` call in that case.
         """
         if k <= 0:
             return 0
