@@ -33,7 +33,6 @@ from parlant.core.pricing import PricingConfigurationError, SessionBudgetService
 from parlant.core.async_utils import (
     CancellationSuppressionLatch,
     Stopwatch,
-    delay,
     latched_shield,
     safe_gather,
 )
@@ -272,12 +271,9 @@ class CompassEngine(Engine):
                     )
                     return await self._finish_normal_exit(engine_context, False)
 
-                await delay(
-                    0.3,
-                    event_emitter.emit_status_event(
-                        trace_id=self._tracer.trace_id,
-                        data=StatusEventData(status="processing", message="Thinking"),
-                    ),
+                await event_emitter.emit_status_event(
+                    trace_id=self._tracer.trace_id,
+                    data=StatusEventData(status="processing", message="Thinking"),
                 )
 
                 # Fire on_preparing before the (latency-heavy) rule/tool loading

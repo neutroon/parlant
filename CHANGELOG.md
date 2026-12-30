@@ -24,6 +24,10 @@ Each entry says what changed and what it means for you, under `Added`,
   Now only messages whose run was cancelled by the message after them count.
   The `k` passed to `CompassOptimizationPolicy.get_process_delay` follows the
   same rule; the default delays are unchanged.
+- A turn no longer sleeps 0.3 seconds between its `acknowledged` and
+  `processing` statuses. The pause only spaced out two labels in a chat UI, and
+  every reply waited for it. A UI that wants the pause can add it when it shows
+  the statuses.
 - `Server(host="::")`, or any other IPv6 address, no longer breaks the
   server's own readiness check. The check built its URL without brackets
   around the address (`http://:::8800/healthz`), which raised

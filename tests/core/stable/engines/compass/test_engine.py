@@ -1064,6 +1064,44 @@ async def test_that_a_hook_bail_resolves_the_process_outcome_as_stopped() -> Non
     assert tracer.recorded_attributes["reply_emitted"] is False
 
 
+async def test_that_a_turn_starts_preparing_without_sleeping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entity_queries = _FakeEntityQueries()
+    event_emitter = EventBuffer(entity_queries.agent)
+    statuses_when_preparing: list[str] = []
+
+    class _EarlyMatcher:
+        async def match_early(self, engine_context: EngineContext) -> None:
+            pass
+
+    async def bail(
+        hook_context: EngineContext,
+        payload: Any,
+        exc: Exception | None,
+    ) -> CompassHookResult:
+        statuses_when_preparing.extend(
+            cast(Any, event.data)["status"] for event in event_emitter.events
+        )
+        return CompassHookResult.BAIL
+
+    hooks = CompassHooks()
+    hooks.on_preparing.append(bail)
+    engine = _make_process_engine(
+        _ActivityRecordingTracer(), entity_queries, matcher=_EarlyMatcher(), hooks=hooks
+    )
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    await engine.process(
+        Context(session_id=entity_queries.session.id, agent_id=entity_queries.agent.id),
+        event_emitter,
+    )
+
+    assert statuses_when_preparing == ["acknowledged", "processing"]
+    sleep.assert_not_awaited()
+
+
 async def test_that_a_manual_mode_session_resolves_the_process_outcome_as_stopped() -> None:
     tracer = _ActivityRecordingTracer()
     entity_queries = _FakeEntityQueries()
